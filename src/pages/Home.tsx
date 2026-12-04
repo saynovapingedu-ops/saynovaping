@@ -42,6 +42,8 @@ export default function Home() {
   const [showChangelog, setShowChangelog] = useState(false);
   // ป๊อปอัปเตือนให้ทำ Pre-test ก่อนเล่นเกม
   const [showPreTestGateModal, setShowPreTestGateModal] = useState(false);
+  // ป๊อปอัปแจ้งเตือนเมื่ออาจารย์ปิดรับแบบประเมินชั่วคราว
+  const [showAssessmentClosedModal, setShowAssessmentClosedModal] = useState(false);
 
   useEffect(() => {
     pingDailyPlay();
@@ -197,8 +199,8 @@ export default function Home() {
 
             {/* Desktop Navigation & Sponsor Badge */}
             <div className="flex items-center gap-3 flex-shrink-0">
-              {/* บนจอคอม: เมนูกระจก 3D หรูหราบนแถบสีฟ้า TMF */}
-              <div className="hidden md:flex items-center gap-1.5">
+              {/* บนจอคอม: เมนูลิงก์กระจกใสแบบเรียบ เข้ากับแถบด้านบน */}
+              <div className="hidden md:flex items-center gap-1.5 bg-white/10 border border-white/20 backdrop-blur-md p-1 rounded-2xl">
                 {[
                   { to: '/stats',     emoji: '📊', label: 'คะแนนสะสม' },
                   { to: '/knowledge', emoji: '📖', label: 'คลังความรู้' },
@@ -207,7 +209,7 @@ export default function Home() {
                   <button
                     key={item.to}
                     onClick={() => { sfx.click(); nav(item.to); }}
-                    className="clay-glass flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl font-bold text-xs text-white active:scale-95 transition-all shadow-clay-sm"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs text-white/95 hover:bg-white/20 active:scale-95 transition-all"
                   >
                     <span className="text-sm">{item.emoji}</span>
                     <span>{item.label}</span>
@@ -580,41 +582,62 @@ export default function Home() {
                 </button>
 
                 {/* 3. คลังแบบประเมิน */}
-                <button
-                  onClick={() => { sfx.click(); nav('/assessment'); }}
-                  className="card flex flex-col items-center text-center gap-1.5 p-3 shadow-clay active:scale-[0.97] transition-all group"
-                >
-                  <div className="w-12 h-12 rounded-[18px] overflow-hidden shadow-clay-sm border-2 border-white/90 relative flex-shrink-0 bg-gradient-to-br from-sky-400 to-indigo-600 group-hover:scale-105 transition-transform">
-                    <img
-                      src={asset('assessment/cover.jpg')}
-                      alt="แบบประเมินก่อนเรียนและหลังเรียน"
-                      className="w-full h-full object-cover object-[center_28%]"
-                    />
-                    {player.postTestScore !== undefined ? (
-                      <span className="absolute -bottom-0.5 -right-0.5 bg-emerald-500 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold border border-white shadow-xs">
-                        ✓
-                      </span>
-                    ) : player.preTestScore !== undefined ? (
-                      <span className="absolute -bottom-0.5 -right-0.5 bg-amber-500 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold border border-white shadow-xs">
-                        2
-                      </span>
-                    ) : (
-                      <span className="absolute -bottom-0.5 -right-0.5 bg-sky-500 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold border border-white shadow-xs">
-                        1
-                      </span>
-                    )}
-                  </div>
-                  <p className="font-bold text-detective-800 text-[10px] leading-tight text-center">
-                    คลังแบบประเมิน
-                  </p>
-                  <p className="text-[10px] text-slate-500 leading-snug line-clamp-2">
-                    {player.postTestScore !== undefined
-                      ? `ทำครบแล้ว (${player.postTestScore}%)`
-                      : player.preTestScore !== undefined
-                      ? (postTestUnlocked ? 'ทำแบบหลังเรียน' : 'รอเล่นจบด่าน')
-                      : (admin.preTestEnabled ? 'ทำก่อนเริ่มเล่น' : 'วัดผลความรู้')}
-                  </p>
-                </button>
+                {(() => {
+                  const isAssessmentClosed = !admin.preTestEnabled && !admin.postTestEnabled;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.click();
+                        if (isAssessmentClosed) {
+                          setShowAssessmentClosedModal(true);
+                          return;
+                        }
+                        nav('/assessment');
+                      }}
+                      className={`card flex flex-col items-center text-center gap-1.5 p-3 shadow-clay active:scale-[0.97] transition-all group ${
+                        isAssessmentClosed ? 'opacity-80 bg-slate-50/90' : ''
+                      }`}
+                    >
+                      <div className="w-12 h-12 rounded-[18px] overflow-hidden shadow-clay-sm border-2 border-white/90 relative flex-shrink-0 bg-gradient-to-br from-sky-400 to-indigo-600 group-hover:scale-105 transition-transform">
+                        <img
+                          src={asset('assessment/cover.jpg')}
+                          alt="แบบประเมินก่อนเรียนและหลังเรียน"
+                          className={`w-full h-full object-cover object-[center_28%] ${isAssessmentClosed ? 'grayscale' : ''}`}
+                        />
+                        {isAssessmentClosed ? (
+                          <span className="absolute -bottom-0.5 -right-0.5 bg-slate-600 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold border border-white shadow-xs">
+                            🔒
+                          </span>
+                        ) : player.postTestScore !== undefined ? (
+                          <span className="absolute -bottom-0.5 -right-0.5 bg-emerald-500 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold border border-white shadow-xs">
+                            ✓
+                          </span>
+                        ) : player.preTestScore !== undefined ? (
+                          <span className="absolute -bottom-0.5 -right-0.5 bg-amber-500 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold border border-white shadow-xs">
+                            2
+                          </span>
+                        ) : (
+                          <span className="absolute -bottom-0.5 -right-0.5 bg-sky-500 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold border border-white shadow-xs">
+                            1
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-bold text-detective-800 text-[10px] leading-tight text-center">
+                        คลังแบบประเมิน
+                      </p>
+                      <p className={`text-[10px] leading-snug line-clamp-2 ${isAssessmentClosed ? 'text-rose-600 font-bold' : 'text-slate-500'}`}>
+                        {isAssessmentClosed
+                          ? '🔒 ปิดชั่วคราว'
+                          : player.postTestScore !== undefined
+                          ? `ทำครบแล้ว (${player.postTestScore}%)`
+                          : player.preTestScore !== undefined
+                          ? (postTestUnlocked ? 'ทำแบบหลังเรียน' : 'รอเล่นจบด่าน')
+                          : (admin.preTestEnabled ? 'ทำก่อนเริ่มเล่น' : 'วัดผลความรู้')}
+                      </p>
+                    </button>
+                  );
+                })()}
 
                 {/* 4. เกมสนุก */}
                 <button
@@ -744,6 +767,51 @@ export default function Home() {
                   className="w-full py-2 text-xs text-slate-400 hover:text-slate-600 font-semibold transition-colors"
                 >
                   ปิดหน้าต่างนี้
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ===== ป๊อปอัปแจ้งเตือน: อาจารย์ยังไม่ได้เปิดให้ทำแบบประเมิน ===== */}
+      <AnimatePresence>
+        {showAssessmentClosedModal && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+            onClick={() => setShowAssessmentClosedModal(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 14 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 14 }}
+              className="relative w-full max-w-sm bg-white rounded-[32px] p-6 shadow-2xl border border-slate-100 text-center space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="w-16 h-16 mx-auto rounded-3xl bg-gradient-to-br from-rose-50 to-amber-100 border-2 border-rose-200 flex items-center justify-center text-3xl shadow-sm">
+                🔒
+              </div>
+              <div className="space-y-2">
+                <div className="inline-block px-3 py-0.5 rounded-full bg-rose-100 text-rose-700 text-xs font-bold">
+                  ปิดรับแบบประเมินชั่วคราว
+                </div>
+                <h3 className="text-lg font-display font-extrabold text-slate-900 leading-snug">
+                  อาจารย์ยังไม่ได้เปิดให้ทำแบบประเมิน
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  ขณะนี้อาจารย์ผู้สอนปิดระบบทำแบบประเมิน (Pre-test และ Post-test) ชั่วคราว กรุณารอฟังประกาศจากอาจารย์ หรือไปฝึกเล่นด่านสืบสวนและมินิเกมรอได้เลยนะครับ
+                </p>
+              </div>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.click();
+                    setShowAssessmentClosedModal(false);
+                  }}
+                  className="btn-primary w-full shadow-clay-blue py-3 font-bold text-sm"
+                >
+                  เข้าใจแล้ว ✨
                 </button>
               </div>
             </motion.div>

@@ -74,7 +74,9 @@ export interface AdminSettings {
 
 interface AdminState extends AdminSettings {
   isTeacherAuthenticated: boolean;
-  loginTeacher: (pass: string) => boolean;
+  activePasscode: string;
+  setActivePasscode: (pass: string) => void;
+  loginTeacher: (pass: string, expectedPass?: string) => boolean;
   logoutTeacher: () => void;
   updateSettings: (settings: Partial<AdminSettings>) => void;
   resetSettings: () => void;
@@ -99,15 +101,24 @@ const defaultSettings: AdminSettings = {
 
 export const useAdminStore = create<AdminState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       ...defaultSettings,
       isTeacherAuthenticated: false,
+      activePasscode: TEACHER_PASSCODE,
 
-      loginTeacher: (pass: string) => {
-        const ok = pass.trim() === TEACHER_PASSCODE;
+      setActivePasscode: (pass: string) => {
+        if (pass && pass.trim().length >= 4) {
+          set({ activePasscode: pass.trim() });
+        }
+      },
+
+      loginTeacher: (pass: string, expectedPass?: string) => {
+        const expected = (expectedPass || get().activePasscode || TEACHER_PASSCODE).trim();
+        const ok = pass.trim() === expected;
         if (ok) {
-          set({ isTeacherAuthenticated: true });
+          set({ isTeacherAuthenticated: true, activePasscode: expected });
           sessionStorage.setItem('hd_teacher_auth', '1');
+          sessionStorage.setItem('hd_teacher_passcode', expected);
         }
         return ok;
       },
@@ -115,6 +126,7 @@ export const useAdminStore = create<AdminState>()(
       logoutTeacher: () => {
         set({ isTeacherAuthenticated: false });
         sessionStorage.removeItem('hd_teacher_auth');
+        sessionStorage.removeItem('hd_teacher_passcode');
       },
 
       updateSettings: (newSettings) => {
@@ -124,6 +136,8 @@ export const useAdminStore = create<AdminState>()(
         }
         // ความปลอดภัยสูงสุด: ห้ามไม่ให้ Cloud Sync หรือการอัปเดตใดๆ มาเขียนทับสถานะล็อกอินอาจารย์เด็ดขาด
         delete (sanitized as any).isTeacherAuthenticated;
+        delete (sanitized as any).activePasscode;
+        delete (sanitized as any).setActivePasscode;
         delete (sanitized as any).loginTeacher;
         delete (sanitized as any).logoutTeacher;
         delete (sanitized as any).updateSettings;

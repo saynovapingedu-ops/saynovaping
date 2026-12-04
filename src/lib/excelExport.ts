@@ -2,7 +2,6 @@
 //  Excel (.xlsx) Full Multi-Sheet Exporter for Research & School Reports
 // ============================================================================
 
-import * as XLSX from 'xlsx';
 import { StudentRecord } from '../store/adminStore';
 import {
   PART3_KNOWLEDGE_QUESTIONS,
@@ -11,16 +10,34 @@ import {
   KnowledgeQuestion,
 } from '../data/questionnaireData';
 
-export function exportFullExcelWorkbook(
+export interface ExcelSheetSelection {
+  players?: boolean;
+  itemBinary?: boolean;
+  research?: boolean;
+  certificates?: boolean;
+}
+
+export async function exportFullExcelWorkbook(
   students: StudentRecord[],
   analytics: any,
-  options?: { school?: string; period?: string }
-): void {
+  options?: { school?: string; period?: string; sheets?: ExcelSheetSelection }
+): Promise<string | null> {
   if (!students || students.length === 0) {
-    alert('ยังไม่มีข้อมูลนักเรียนที่จะส่งออกเป็นไฟล์ Excel');
-    return;
+    return 'ยังไม่มีข้อมูลนักเรียนที่จะส่งออกเป็นไฟล์ Excel';
   }
 
+  const sheets = {
+    players: options?.sheets?.players ?? true,
+    itemBinary: options?.sheets?.itemBinary ?? true,
+    research: options?.sheets?.research ?? true,
+    certificates: options?.sheets?.certificates ?? true,
+  };
+
+  if (!sheets.players && !sheets.itemBinary && !sheets.research && !sheets.certificates) {
+    return 'กรุณาเลือกอย่างน้อย 1 แผ่นชีตที่ต้องการส่งออก';
+  }
+
+  const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
 
   // 1. Sheet: Players (ข้อมูลผู้เรียนหลัก 20+ คอลัมน์)
@@ -49,8 +66,10 @@ export function exportFullExcelWorkbook(
     'เข้าใช้งานล่าสุด': s.lastActiveAt ? new Date(s.lastActiveAt).toLocaleString('th-TH') : '',
   }));
 
-  const wsPlayers = XLSX.utils.json_to_sheet(playersData);
-  XLSX.utils.book_append_sheet(wb, wsPlayers, 'Players');
+  if (sheets.players) {
+    const wsPlayers = XLSX.utils.json_to_sheet(playersData);
+    XLSX.utils.book_append_sheet(wb, wsPlayers, 'Players');
+  }
 
   // 2. Sheet: Item_Score_Binary (SPSS Binary 1/0 สำหรับข้อสอบ)
   const kCount = PART3_KNOWLEDGE_QUESTIONS.length;
@@ -108,8 +127,10 @@ export function exportFullExcelWorkbook(
     return row;
   });
 
-  const wsBinary = XLSX.utils.json_to_sheet(binaryRows);
-  XLSX.utils.book_append_sheet(wb, wsBinary, 'Item_Score_Binary');
+  if (sheets.itemBinary) {
+    const wsBinary = XLSX.utils.json_to_sheet(binaryRows);
+    XLSX.utils.book_append_sheet(wb, wsBinary, 'Item_Score_Binary');
+  }
 
   // 3. Sheet: Research_Summary (สรุปผลการวิเคราะห์สถิติวิจัย)
   const researchSummary = [
@@ -125,8 +146,10 @@ export function exportFullExcelWorkbook(
     { 'ตัวชี้วัดสถิติวิจัย': 'ความพึงพอใจต่อแชตบอต (ตอนที่ 5)', 'ค่าสถิติ': `⭐ ${analytics?.evalStats?.str || '-'}/5.0` },
     { 'ตัวชี้วัดสถิติวิจัย': 'จำนวนเกียรติบัตรที่ออกแล้ว', 'ค่าสถิติ': `${analytics?.certCount || 0} ใบ` },
   ];
-  const wsSummary = XLSX.utils.json_to_sheet(researchSummary);
-  XLSX.utils.book_append_sheet(wb, wsSummary, 'Research_Summary');
+  if (sheets.research) {
+    const wsSummary = XLSX.utils.json_to_sheet(researchSummary);
+    XLSX.utils.book_append_sheet(wb, wsSummary, 'Research_Summary');
+  }
 
   // 4. Sheet: Certificates (รายชื่อผู้ได้รับเกียรติบัตร)
   const certStudents = students.filter((s) => !!s.certificateNo);
@@ -142,8 +165,10 @@ export function exportFullExcelWorkbook(
     'คะแนนหลังเรียน (%)': s.postTestScore,
     'คะแนนรวม (XP)': s.totalXP,
   }));
-  const wsCert = XLSX.utils.json_to_sheet(certData);
-  XLSX.utils.book_append_sheet(wb, wsCert, 'Certificates');
+  if (sheets.certificates) {
+    const wsCert = XLSX.utils.json_to_sheet(certData);
+    XLSX.utils.book_append_sheet(wb, wsCert, 'Certificates');
+  }
 
   // Export file
   const dateStr = new Date().toISOString().slice(0, 10);
@@ -153,4 +178,5 @@ export function exportFullExcelWorkbook(
       : '';
   const filename = `Health_Detective_DB${schoolTag}_${dateStr}.xlsx`;
   XLSX.writeFile(wb, filename);
+  return null;
 }

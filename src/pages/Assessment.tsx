@@ -117,11 +117,34 @@ export default function Assessment() {
   const [part2FirstAge, setPart2FirstAge] = useState<string>('ตอน ม.1');
   const [part2LastMonth, setPart2LastMonth] = useState<string>('ไม่เคยสูบเลย');
 
+  // In-app floating warning toast (แทน window.alert ที่อาจไม่เด้งใน LINE LIFF)
+  const [noticeToast, setNoticeToast] = useState<string | null>(null);
+  const showNotice = (msg: string) => {
+    sfx.wrong();
+    setNoticeToast(msg);
+  };
+  useEffect(() => {
+    if (!noticeToast) return;
+    const t = setTimeout(() => setNoticeToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [noticeToast]);
+
+  const renderNoticeToast = () =>
+    noticeToast ? (
+      <div
+        onClick={() => setNoticeToast(null)}
+        className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-2rem)] max-w-md bg-rose-600 text-white px-4 py-3 rounded-2xl shadow-2xl border border-rose-400/50 text-xs font-bold flex items-center justify-between gap-2 cursor-pointer animate-fade-in"
+      >
+        <span className="leading-snug">⚠️ {noticeToast}</span>
+        <span className="text-white/80 text-xs flex-shrink-0">✕</span>
+      </div>
+    ) : null;
+
   // Helper to generate Research ID Code: first 2 letters of nickname + 2-digit birth day (e.g. แพร 15 -> พร15)
   const handleAutoGenerateIdCode = () => {
     const rawNick = nickname.trim();
     if (!rawNick) {
-      alert('กรุณากรอกชื่อเล่นก่อนสร้างรหัส');
+      showNotice('กรุณากรอกชื่อเล่นก่อนสร้างรหัส');
       return;
     }
     const thaiConsonants = rawNick.replace(/[^ก-๙a-zA-Z]/g, '');
@@ -136,12 +159,18 @@ export default function Assessment() {
   // FORM STATES (ตอนที่ 3: แบบทดสอบความรู้)
   // =========================================================================
   const knowledgeQuestions = useMemo(() => {
-    let list = [...PART3_KNOWLEDGE_QUESTIONS];
+    let list = PART3_KNOWLEDGE_QUESTIONS.map((q, idx) => ({ ...q, origIndex: idx }));
     if (admin.knowledgeQuestionCount === 10) {
       list = list.slice(0, 10);
     }
+    if (admin.randomizeQuestions) {
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+    }
     return list;
-  }, [admin.knowledgeQuestionCount]);
+  }, [admin.knowledgeQuestionCount, admin.randomizeQuestions]);
 
   const [part3Answers, setPart3Answers] = useState<Record<number, number>>({});
   const [part3CurrentIndex, setPart3CurrentIndex] = useState(0);
@@ -374,11 +403,11 @@ export default function Assessment() {
 
   // Start from Intro to next enabled step
   const handleIntroStart = () => {
-    sfx.click();
     if (!consentAgreed) {
-      alert('โปรดยืนยันการยินดีตอบแบบสอบถามก่อนเริ่มต้น');
+      showNotice('โปรดยืนยันการยินดีตอบแบบสอบถามก่อนเริ่มต้น');
       return;
     }
+    sfx.click();
     if (kind === 'post' && player.realName && player.idCode) {
       // In post-test, if identity was already collected, route directly to first enabled test part
       if (admin.part3Enabled) {
@@ -399,15 +428,15 @@ export default function Assessment() {
   // Validate Part 1 & Route to next enabled step
   const handlePart1Next = () => {
     if (!realName.trim()) {
-      alert('กรุณากรอก "ชื่อ-นามสกุลจริง" เพื่อให้อาจารย์สามารถระบุตัวตนและบันทึกคะแนนได้อย่างถูกต้อง');
+      showNotice('กรุณากรอก "ชื่อ-นามสกุลจริง" เพื่อให้อาจารย์สามารถระบุตัวตนและบันทึกคะแนนได้อย่างถูกต้อง');
       return;
     }
     if (!idCode.trim()) {
-      alert('กรุณากรอก "รหัสนักศึกษา / รหัสประจำตัวนักเรียน" เพื่อให้อาจารย์สามารถบันทึกคะแนนได้อย่างถูกต้อง');
+      showNotice('กรุณากรอก "รหัสนักศึกษา / รหัสประจำตัวนักเรียน" เพื่อให้อาจารย์สามารถบันทึกคะแนนได้อย่างถูกต้อง');
       return;
     }
     if (!selectedSchoolChoice || (selectedSchoolChoice === OTHER_SCHOOL_VALUE && !customSchoolText.trim())) {
-      alert('กรุณาเลือกหรือระบุชื่อ "โรงเรียน / สถาบันการศึกษา" ของคุณ');
+      showNotice('กรุณาเลือกหรือระบุชื่อ "โรงเรียน / สถาบันการศึกษา" ของคุณ');
       return;
     }
     sfx.click();
@@ -449,8 +478,9 @@ export default function Assessment() {
 
   // Move between questions in Part 3
   const handleNextKnowledgeQ = () => {
-    if (part3Answers[part3CurrentIndex] === undefined) {
-      alert('กรุณาเลือกคำตอบก่อนไปข้อถัดไป');
+    const curOrigIdx = knowledgeQuestions[part3CurrentIndex]?.origIndex ?? part3CurrentIndex;
+    if (part3Answers[curOrigIdx] === undefined) {
+      showNotice('กรุณาเลือกคำตอบก่อนไปข้อถัดไป');
       return;
     }
     sfx.click();
@@ -522,8 +552,8 @@ export default function Assessment() {
   // Calculate final scores and save to playerStore and Google Sheets database
   const finalizeAssessment = () => {
     let kScore = 0;
-    knowledgeQuestions.forEach((q, idx) => {
-      if (part3Answers[idx] === q.correctIndex) {
+    knowledgeQuestions.forEach((q) => {
+      if (part3Answers[q.origIndex] === q.correctIndex) {
         kScore += 1;
       }
     });
@@ -555,8 +585,13 @@ export default function Assessment() {
       recordEvaluationPart5(p5Avg, p5Details);
     }
 
-    // Array คำตอบความรู้รายข้อ (8 ข้อ: 0=ถูก, 1=ผิด)
-    const kAnswers = knowledgeQuestions.map((_, idx) => part3Answers[idx] ?? -1);
+    // Array คำตอบความรู้รายข้อ (จัดเรียงตามลำดับข้อมาตรฐานเสมอ เพื่อไม่ให้เพี้ยนเมื่อสุ่มข้อสอบ)
+    const kAnswers: number[] = Array(knowledgeQuestions.length).fill(-1);
+    knowledgeQuestions.forEach((q) => {
+      if (q.origIndex < kAnswers.length) {
+        kAnswers[q.origIndex] = part3Answers[q.origIndex] ?? -1;
+      }
+    });
 
     // Array คำตอบทักษะปฏิเสธรายข้อ (15 ข้อ: คะแนน 1-5)
     const sAnswers = admin.part4Enabled
@@ -783,6 +818,7 @@ export default function Assessment() {
             <span>{isPre ? 'เริ่มทำแบบสอบถาม (Pre-test) →' : 'เริ่มทำแบบสอบถาม (Post-test) →'}</span>
           </button>
         </main>
+        {renderNoticeToast()}
       </div>
     );
   }
@@ -1178,6 +1214,7 @@ export default function Assessment() {
             </div>
           </div>
         </main>
+        {renderNoticeToast()}
       </div>
     );
   }
@@ -1435,14 +1472,15 @@ export default function Assessment() {
               {/* 2 Big True / False Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                 {q?.choices.map((choice, cIdx) => {
-                  const isSelected = part3Answers[part3CurrentIndex] === cIdx;
+                  const curOrigIdx = q.origIndex;
+                  const isSelected = part3Answers[curOrigIdx] === cIdx;
                   const isTrueChoice = choice === 'ถูก' || cIdx === 0;
 
                   return (
                     <button
                       key={cIdx}
                       type="button"
-                      onClick={() => handleSelectKnowledgeChoice(part3CurrentIndex, cIdx)}
+                      onClick={() => handleSelectKnowledgeChoice(curOrigIdx, cIdx)}
                       className={`p-4 sm:p-5 rounded-2xl border-2 text-center transition-all active:scale-[0.98] flex flex-col items-center justify-center gap-2 ${
                         isSelected
                           ? isTrueChoice
@@ -1495,6 +1533,7 @@ export default function Assessment() {
             </motion.div>
           </AnimatePresence>
         </main>
+        {renderNoticeToast()}
       </div>
     );
   }
@@ -1880,6 +1919,58 @@ export default function Assessment() {
               </p>
             </div>
           </ResultHero>
+
+          {admin.showExplanations && admin.part3Enabled && knowledgeQuestions.length > 0 && (
+            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/80 shadow-sm space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <h4 className="font-display font-extrabold text-slate-900 text-sm flex items-center gap-1.5">
+                  <span>📖</span> เฉลยและคำอธิบายรายข้อ
+                </h4>
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                  ได้ {results.knowledgeScore}/{results.knowledgeTotal} ข้อ ({results.knowledgePercent}%)
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {knowledgeQuestions.map((q, idx) => {
+                  const chosenIdx = part3Answers[q.origIndex];
+                  const isCorrect = chosenIdx === q.correctIndex;
+                  return (
+                    <div
+                      key={q.id || idx}
+                      className={`p-3 rounded-2xl border text-xs space-y-1.5 ${
+                        isCorrect
+                          ? 'bg-emerald-50/40 border-emerald-200/80'
+                          : 'bg-rose-50/40 border-rose-200/80'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-bold text-slate-800 leading-snug">
+                          {idx + 1}. {q.question}
+                        </p>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold flex-shrink-0 ${
+                            isCorrect ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                          }`}
+                        >
+                          {isCorrect ? '✓ ถูก' : '✕ ผิด'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600">
+                        คำตอบของคุณ: <b>{chosenIdx !== undefined ? q.choices[chosenIdx] : '-'}</b> · เฉลย:{' '}
+                        <b className="text-emerald-700">{q.choices[q.correctIndex]}</b>
+                      </p>
+                      {q.explain && (
+                        <p className="text-[11px] text-slate-600 bg-white/80 rounded-xl p-2 border border-slate-100 leading-relaxed">
+                          💡 {q.explain}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <button
             onClick={() => {

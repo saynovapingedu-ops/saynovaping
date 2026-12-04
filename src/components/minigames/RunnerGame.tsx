@@ -148,20 +148,46 @@ export default function RunnerGame({ goalScore, onComplete, facts }: Props) {
 
     const draw = (c: CanvasRenderingContext2D) => {
       c.clearRect(0, 0, W, H);
-      // sky
-      c.fillStyle = '#EAF4FF';
+      // Sky gradient
+      const sky = c.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, '#38BDF8');
+      sky.addColorStop(0.75, '#E0F2FE');
+      sky.addColorStop(1, '#F8FAFC');
+      c.fillStyle = sky;
       c.fillRect(0, 0, W, H);
-      // ground
-      c.strokeStyle = '#9CC4E8';
-      c.lineWidth = 2;
-      c.beginPath(); c.moveTo(0, GROUND_Y); c.lineTo(W, GROUND_Y); c.stroke();
-      // player
+
+      // Soft clouds
+      c.fillStyle = 'rgba(255,255,255,0.75)';
+      c.beginPath(); c.arc(90, 48, 16, 0, Math.PI * 2); c.arc(106, 44, 20, 0, Math.PI * 2); c.arc(124, 48, 14, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(310, 62, 14, 0, Math.PI * 2); c.arc(326, 58, 18, 0, Math.PI * 2); c.arc(342, 62, 13, 0, Math.PI * 2); c.fill();
+
+      // Grass & Track ground
+      c.fillStyle = '#22C55E';
+      c.fillRect(0, GROUND_Y, W, 6);
+      c.fillStyle = '#CBD5E1';
+      c.fillRect(0, GROUND_Y + 6, W, H - GROUND_Y - 6);
+
+      // Player shadow on ground
+      const heightRatio = Math.max(0.35, 1 - (GROUND_Y - 34 - playerY.current) / 140);
+      c.fillStyle = 'rgba(15,23,42,0.18)';
+      c.beginPath();
+      c.ellipse(PLAYER_X + 16, GROUND_Y + 2, 16 * heightRatio, 4 * heightRatio, 0, 0, Math.PI * 2);
+      c.fill();
+
+      // Player
+      c.fillStyle = '#0F172A';
       c.font = '34px serif';
       c.textBaseline = 'top';
       c.fillText('🕵️', PLAYER_X, playerY.current);
-      // obstacles
+
+      // Obstacles with warning halo
       c.font = '26px serif';
       for (const o of obstacles.current) {
+        c.fillStyle = 'rgba(239,68,68,0.20)';
+        c.beginPath();
+        c.arc(o.x + 14, GROUND_Y - 15, 16, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#0F172A';
         c.fillText(o.emoji, o.x, GROUND_Y - 30);
       }
     };
@@ -193,10 +219,11 @@ export default function RunnerGame({ goalScore, onComplete, facts }: Props) {
       </div>
 
       <div
-        className="relative w-full max-w-[360px] mx-auto h-[400px] rounded-[24px] overflow-hidden shadow-clay bg-[#EAF4FF] cursor-pointer"
+        className="relative w-full max-w-[540px] mx-auto rounded-[24px] overflow-hidden shadow-clay bg-[#BAE6FD] cursor-pointer"
+        style={{ aspectRatio: `${W} / ${H}` }}
         onPointerDown={() => { if (phase === 'playing') jump(); else if (phase === 'ready') start(); }}
       >
-        <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" style={{ objectFit: 'contain', touchAction: 'none' }} />
+        <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" style={{ touchAction: 'none' }} />
 
         {/* overlay: ready */}
         {phase === 'ready' && (

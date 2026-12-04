@@ -495,8 +495,8 @@ export interface AdminStudentsResponse {
   error?: string;
 }
 
-export async function fetchAdminStudents(passcode = 'wu2535'): Promise<AdminStudentsResponse> {
-  if (passcode !== 'wu2535') return { ok: false, error: 'unauthorized' };
+export async function fetchAdminStudents(passcode = getActiveTeacherPasscode()): Promise<AdminStudentsResponse> {
+  if (!(await verifyTeacherPasscode(passcode))) return { ok: false, error: 'unauthorized' };
   try {
     // รองรับผู้เรียนจำนวนมาก (เช่น 1,600+ คน) โดยดึงข้อมูลแบ่งหน้าละ 1,000 คนอัตโนมัติ
     // เพื่อก้าวข้ามข้อจำกัด max-rows (1000 แถว) ของ Supabase PostgREST
@@ -592,9 +592,9 @@ export async function fetchAppSettings(): Promise<Record<string, any> | null> {
 
 export async function saveAppSettingsToCloud(
   settings: Record<string, any>,
-  passcode = 'wu2535'
+  passcode = getActiveTeacherPasscode()
 ): Promise<boolean> {
-  if (passcode !== 'wu2535') return false;
+  if (!(await verifyTeacherPasscode(passcode))) return false;
   try {
     const cleanSettings = { ...settings };
     delete cleanSettings.isTeacherAuthenticated;
@@ -629,9 +629,9 @@ export async function updateStudentProfileCloud(
   idCode: string,
   updates: StudentProfileUpdates,
   oldRealName?: string,
-  passcode = 'wu2535'
+  passcode = getActiveTeacherPasscode()
 ): Promise<boolean> {
-  if (passcode !== 'wu2535') return false;
+  if (!(await verifyTeacherPasscode(passcode))) return false;
   try {
     const updateData: Record<string, any> = {};
     if (updates.realName !== undefined) updateData.real_name = updates.realName;
@@ -660,9 +660,9 @@ export async function updateStudentProfileCloud(
 export async function deleteStudentCloud(
   userIdHash: string,
   idCode: string,
-  passcode = 'wu2535'
+  passcode = getActiveTeacherPasscode()
 ): Promise<boolean> {
-  if (passcode !== 'wu2535') return false;
+  if (!(await verifyTeacherPasscode(passcode))) return false;
   try {
     let query = supabase.from('players').delete();
     if (userIdHash) {
@@ -681,12 +681,87 @@ export async function deleteStudentCloud(
   }
 }
 
+export interface CreateStudentInput {
+  realName: string;
+  nickname?: string;
+  idCode: string;
+  grade: string;
+  school: string;
+  preTestScore?: number;
+  postTestScore?: number;
+}
+
+export async function createStudentCloud(
+  input: CreateStudentInput,
+  passcode = getActiveTeacherPasscode()
+): Promise<{ ok: boolean; userIdHash?: string }> {
+  if (!(await verifyTeacherPasscode(passcode))) return { ok: false };
+  try {
+    const userIdHash = `manual_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const nowIso = new Date().toISOString();
+    const row: Record<string, any> = {
+      user_id_hash: userIdHash,
+      real_name: input.realName.trim(),
+      nickname: (input.nickname || input.realName.split(' ')[0] || 'นักสืบ').trim(),
+      id_code: input.idCode.trim(),
+      grade: input.grade,
+      school: input.school.trim(),
+      total_xp: 0,
+      level: 1,
+      stages_completed: [],
+      hero_stages_count: 0,
+      total_stages_count: 0,
+      badges: [],
+      last_active_at: nowIso,
+    };
+
+    if (input.preTestScore !== undefined && !isNaN(input.preTestScore)) {
+      row.pre_test_score = input.preTestScore;
+      row.pre_test_at = nowIso;
+    }
+    if (input.postTestScore !== undefined && !isNaN(input.postTestScore)) {
+      row.post_test_score = input.postTestScore;
+      row.post_test_at = nowIso;
+    }
+    if (row.pre_test_score !== undefined && row.post_test_score !== undefined) {
+      row.gain_delta_knowledge = row.post_test_score - row.pre_test_score;
+    }
+
+    const { error } = await supabase.from('players').insert(row);
+    if (error) {
+      console.warn('[cloudSync] createStudentCloud failed:', error);
+      return { ok: false };
+    }
+    return { ok: true, userIdHash };
+  } catch (err) {
+    console.warn('[cloudSync] createStudentCloud error:', err);
+    return { ok: false };
+  }
+}
+
+export async function deleteStudentsBatchCloud(
+  userIdHashes: string[],
+  passcode = getActiveTeacherPasscode()
+): Promise<boolean> {
+  if (userIdHashes.length === 0 || !(await verifyTeacherPasscode(passcode))) return false;
+  try {
+    const { error } = await supabase
+      .from('players')
+      .delete()
+      .in('user_id_hash', userIdHashes);
+    return !error;
+  } catch (err) {
+    console.warn('[cloudSync] deleteStudentsBatchCloud failed:', err);
+    return false;
+  }
+}
+
 /**
  * ล้างข้อมูลจำลองจากการทดสอบโหลด 1,600 คนออกทั้งหมดอย่างปลอดภัย
  * โดยลบเฉพาะแถวที่ขึ้นต้นด้วย 'loadtest_1600_' เท่านั้น ไม่แตะต้องข้อมูลนักเรียนจริง 100%
  */
-export async function cleanupLoadTestStudents(passcode = 'wu2535'): Promise<{ ok: boolean; count?: number; error?: string }> {
-  if (passcode !== 'wu2535') return { ok: false, error: 'unauthorized' };
+export async function cleanupLoadTestStudents(passcode = getActiveTeacherPasscode()): Promise<{ ok: boolean; count?: number; error?: string }> {
+  if (!(await verifyTeacherPasscode(passcode))) return { ok: false, error: 'unauthorized' };
   try {
     const { count: testCount } = await supabase
       .from('players')
@@ -707,5 +782,208 @@ export async function cleanupLoadTestStudents(passcode = 'wu2535'): Promise<{ ok
   } catch (err) {
     console.warn('[cloudSync] cleanupLoadTestStudents failed:', err);
     return { ok: false, error: String(err) };
+  }
+}
+
+export async function createStudentsBatchCloud(
+  inputs: CreateStudentInput[],
+  passcode = getActiveTeacherPasscode()
+): Promise<{ ok: boolean; inserted: StudentRecordPreview[] }> {
+  if (inputs.length === 0 || !(await verifyTeacherPasscode(passcode))) return { ok: false, inserted: [] };
+  try {
+    const nowIso = new Date().toISOString();
+    const rows = inputs.map((input, idx) => {
+      const userIdHash = `import_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const row: Record<string, any> = {
+        user_id_hash: userIdHash,
+        real_name: input.realName.trim(),
+        nickname: (input.nickname || input.realName.split(' ')[0] || 'นักสืบ').trim(),
+        id_code: input.idCode.trim(),
+        grade: input.grade || 'ม.2',
+        school: input.school.trim(),
+        total_xp: 0,
+        level: 1,
+        stages_completed: [],
+        hero_stages_count: 0,
+        total_stages_count: 0,
+        badges: [],
+        last_active_at: nowIso,
+      };
+      if (input.preTestScore !== undefined && !isNaN(input.preTestScore)) {
+        row.pre_test_score = input.preTestScore;
+        row.pre_test_at = nowIso;
+      }
+      if (input.postTestScore !== undefined && !isNaN(input.postTestScore)) {
+        row.post_test_score = input.postTestScore;
+        row.post_test_at = nowIso;
+      }
+      if (row.pre_test_score !== undefined && row.post_test_score !== undefined) {
+        row.gain_delta_knowledge = row.post_test_score - row.pre_test_score;
+      }
+      return row;
+    });
+
+    const { error } = await supabase.from('players').insert(rows);
+    if (error) {
+      console.warn('[cloudSync] createStudentsBatchCloud failed:', error);
+      return { ok: false, inserted: [] };
+    }
+    return {
+      ok: true,
+      inserted: rows.map((r) => ({
+        userIdHash: r.user_id_hash,
+        idCode: r.id_code,
+        realName: r.real_name,
+        nickname: r.nickname,
+        grade: r.grade,
+        school: r.school,
+        preTestScore: r.pre_test_score,
+        postTestScore: r.post_test_score,
+        createdAt: nowIso,
+      })),
+    };
+  } catch (err) {
+    console.warn('[cloudSync] createStudentsBatchCloud error:', err);
+    return { ok: false, inserted: [] };
+  }
+}
+
+export interface StudentRecordPreview {
+  userIdHash: string;
+  idCode: string;
+  realName: string;
+  nickname: string;
+  grade: string;
+  school: string;
+  preTestScore?: number;
+  postTestScore?: number;
+  createdAt: string;
+}
+
+let _cachedTeacherPasscode: { code: string; fetchedAt: number } | null = null;
+
+export function getActiveTeacherPasscode(): string {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      return sessionStorage.getItem('hd_teacher_passcode') || '';
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
+export async function verifyTeacherPasscode(passcode?: string): Promise<boolean> {
+  const candidate = (passcode ?? getActiveTeacherPasscode()).trim();
+  if (!candidate) return false;
+  const expected = await fetchTeacherPasscode();
+  return candidate === expected;
+}
+
+export async function fetchTeacherPasscode(): Promise<string> {
+  if (_cachedTeacherPasscode && Date.now() - _cachedTeacherPasscode.fetchedAt < 60_000) {
+    return _cachedTeacherPasscode.code;
+  }
+  try {
+    const { data } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'teacher_passcode')
+      .maybeSingle();
+    const code = data?.value?.passcode;
+    const resolved = typeof code === 'string' && code.trim().length >= 4 ? code.trim() : 'wu2535';
+    _cachedTeacherPasscode = { code: resolved, fetchedAt: Date.now() };
+    return resolved;
+  } catch {
+    return 'wu2535';
+  }
+}
+
+export async function updateTeacherPasscodeCloud(newPasscode: string): Promise<boolean> {
+  const clean = newPasscode.trim();
+  if (clean.length < 4) return false;
+  try {
+    const { error } = await supabase.from('app_settings').upsert({
+      key: 'teacher_passcode',
+      value: { passcode: clean },
+      updated_at: new Date().toISOString(),
+    });
+    if (!error) {
+      _cachedTeacherPasscode = { code: clean, fetchedAt: Date.now() };
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('hd_teacher_passcode', clean);
+        }
+      } catch { /* ignore */ }
+    }
+    return !error;
+  } catch (err) {
+    console.warn('[cloudSync] updateTeacherPasscodeCloud failed:', err);
+    return false;
+  }
+}
+
+export interface TeacherActivityLog {
+  id: string;
+  at: string;
+  action: string;
+  detail: string;
+  actor: string;
+}
+
+function detectDeviceLabel(): string {
+  try {
+    const ua = navigator.userAgent || '';
+    if (/iPhone/i.test(ua)) return 'iPhone';
+    if (/iPad/i.test(ua)) return 'iPad';
+    if (/Android/i.test(ua)) return 'Android';
+    if (/Windows/i.test(ua)) return 'Windows';
+    if (/Mac/i.test(ua)) return 'Mac';
+    return 'Web Browser';
+  } catch {
+    return 'Web';
+  }
+}
+
+export async function fetchTeacherActivityLogs(): Promise<TeacherActivityLog[]> {
+  try {
+    const { data } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'teacher_activity_log')
+      .maybeSingle();
+
+    const list = data?.value?.logs;
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    console.warn('[cloudSync] fetchTeacherActivityLogs failed:', err);
+    return [];
+  }
+}
+
+export async function logTeacherActivity(
+  action: string,
+  detail: string,
+  actorName?: string
+): Promise<TeacherActivityLog[]> {
+  const device = detectDeviceLabel();
+  const actor = actorName ? `${actorName} (${device})` : device;
+  const entry: TeacherActivityLog = {
+    id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    at: new Date().toISOString(),
+    action,
+    detail,
+    actor,
+  };
+  try {
+    const existing = await fetchTeacherActivityLogs();
+    const nextLogs = [entry, ...existing].slice(0, 100);
+    await supabase.from('app_settings').upsert({
+      key: 'teacher_activity_log',
+      value: { logs: nextLogs },
+      updated_at: new Date().toISOString(),
+    });
+    return nextLogs;
+  } catch (err) {
+    console.warn('[cloudSync] logTeacherActivity failed:', err);
+    return [];
   }
 }

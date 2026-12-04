@@ -102,30 +102,49 @@ export default function JumpUpGame({ goalScore, onComplete }: Props) {
         if (py.current > H + 20) { over(); return; }
       }
 
-      // ===== draw (จอ LCD เขียว Nokia) =====
-      ctx.fillStyle = '#C7D89B'; ctx.fillRect(0, 0, W, H);
+      // ===== draw (Modern Sky Gradient + Rounded Cloud Platforms) =====
+      const sky = ctx.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, '#0284C7');
+      sky.addColorStop(0.55, '#7DD3FC');
+      sky.addColorStop(1, '#E0F2FE');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, W, H);
 
       for (const p of plats.current) {
-        // แพลตฟอร์มบล็อกพิกเซลเข้ม
-        ctx.fillStyle = '#3A4A1A';
-        ctx.fillRect(p.x, p.y, PW, PH);
-        // เหรียญ — บล็อกเล็กมีตัวอักษร
+        // Rounded emerald platform with top highlight
+        ctx.fillStyle = '#059669';
+        ctx.beginPath();
+        ctx.roundRect(p.x, p.y, PW, PH, 5);
+        ctx.fill();
+        ctx.fillStyle = '#34D399';
+        ctx.beginPath();
+        ctx.roundRect(p.x + 2, p.y + 1, PW - 4, 4, 3);
+        ctx.fill();
+
+        // Glowing Coin
         if (p.coin) {
-          ctx.fillStyle = '#1B2608';
-          ctx.fillRect(p.x + PW / 2 - 6, p.y - 18, 12, 12);
-          ctx.fillStyle = '#C7D89B'; ctx.font = 'bold 9px monospace';
+          ctx.fillStyle = '#F59E0B';
+          ctx.beginPath();
+          ctx.arc(p.x + PW / 2, p.y - 12, 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#FEF3C7';
+          ctx.font = 'bold 10px sans-serif';
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-          ctx.fillText('฿', p.x + PW / 2, p.y - 12);
+          ctx.fillText('★', p.x + PW / 2, p.y - 11.5);
           ctx.textAlign = 'left';
         }
       }
-      // ผู้เล่น — บล็อกพิกเซลเข้ม + ตา
-      const s = PR + 1;
-      ctx.fillStyle = '#1B2608';
-      ctx.fillRect(px.current - s, py.current - s, s * 2, s * 2);
-      ctx.fillStyle = '#C7D89B';
-      ctx.fillRect(px.current - 5, py.current - 4, 3, 3);
-      ctx.fillRect(px.current + 2, py.current - 4, 3, 3);
+      // Cute rounded player character
+      const s = PR + 2;
+      ctx.fillStyle = '#1E3A8A';
+      ctx.beginPath();
+      ctx.roundRect(px.current - s, py.current - s, s * 2, s * 2, 7);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(px.current - 4, py.current - 2, 2.5, 0, Math.PI * 2);
+      ctx.arc(px.current + 4, py.current - 2, 2.5, 0, Math.PI * 2);
+      ctx.fill();
     };
     rafRef.current = requestAnimationFrame(loop);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
@@ -137,8 +156,11 @@ export default function JumpUpGame({ goalScore, onComplete }: Props) {
         <p className="text-sm font-bold text-detective-700">⬆️ กระโดดสะสมสุขภาพ {goalScore ? `(เป้า ${goalScore})` : ''}</p>
         <p className="text-sm font-bold text-warning-600 tabular-nums">🪙 เก็บ {score}</p>
       </div>
-      <div className="relative w-full max-w-[360px] mx-auto h-[400px] rounded-[24px] overflow-hidden shadow-clay bg-[#C7D89B]">
-        <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" style={{ objectFit: 'contain', touchAction: 'none' }} />
+      <div
+        className="relative w-full max-w-[360px] mx-auto rounded-[24px] overflow-hidden shadow-clay bg-[#BAE6FD]"
+        style={{ aspectRatio: `${W} / ${H}` }}
+      >
+        <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" style={{ touchAction: 'none' }} />
         {phase !== 'playing' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 backdrop-blur-[1px] text-center px-4">
             <p className="text-2xl mb-1">{phase === 'over' ? (goalScore && scoreRef.current >= goalScore ? '🏆 ผ่าน!' : '⬇️ ตกแล้ว!') : '⬆️'}</p>

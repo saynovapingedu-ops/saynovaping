@@ -9,12 +9,25 @@ import {
   saveAppSettingsToCloud,
   updateStudentProfileCloud,
   deleteStudentCloud,
+  createStudentCloud,
+  createStudentsBatchCloud,
+  deleteStudentsBatchCloud,
   cleanupLoadTestStudents,
+  fetchTeacherActivityLogs,
+  logTeacherActivity,
+  fetchTeacherPasscode,
+  updateTeacherPasscodeCloud,
+  type TeacherActivityLog,
+  type CreateStudentInput,
 } from '../lib/cloudSync';
 import { ALL_PRESET_SCHOOLS, OTHER_SCHOOL_VALUE } from '../lib/schools';
 import SchoolSelectorModal from '../components/SchoolSelectorModal';
+import TeacherGuideModal from '../components/teacher/TeacherGuideModal';
+import TeacherConfirmModal from '../components/teacher/TeacherConfirmModal';
+import TeacherExportExtras from '../components/teacher/TeacherExportExtras';
 import { sfx } from '../lib/sound';
 import { exportFullExcelWorkbook } from '../lib/excelExport';
+import { isInLineBrowser, openInExternalBrowser } from '../lib/liff';
 import {
   PART3_KNOWLEDGE_QUESTIONS,
   PART4_REFUSAL_SKILLS,
@@ -25,9 +38,11 @@ export default function TeacherAdmin() {
   const nav = useNavigate();
   const admin = useAdminStore();
   const player = usePlayerStore();
+  const inLineApp = isInLineBrowser();
 
   // Authentication State
   const [passcode, setPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
   const [passError, setPassError] = useState(false);
 
   // Live Clock State for Windows Phone Glance Screen
@@ -37,8 +52,9 @@ export default function TeacherAdmin() {
     return () => clearInterval(timer);
   }, []);
 
-  // Tab State: 'analytics' | 'item_analysis' | 'controls' | 'sheets'
-  const [activeTab, setActiveTab] = useState<'hub' | 'analytics' | 'controls' | 'item_analysis' | 'sheets'>('hub');
+  // Tab State: 'hub' | 'analytics' | 'manage' | 'exam' | 'sheets'
+  const [activeTab, setActiveTab] = useState<'hub' | 'analytics' | 'manage' | 'exam' | 'sheets'>('hub');
+  const [examSubTab, setExamSubTab] = useState<'controls' | 'item_analysis'>('controls');
 
   // Students Data State - ONLY REAL DATA
   const [students, setStudents] = useState<StudentRecord[]>(() => {
@@ -90,6 +106,8 @@ export default function TeacherAdmin() {
   const [selectedPeriod, setSelectedPeriod] = useState<string>('all');
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
+  const [customStartTime, setCustomStartTime] = useState<string>('00:00');
+  const [customEndTime, setCustomEndTime] = useState<string>('23:59');
   const [selectedStudent, setSelectedStudent] = useState<StudentRecord | null>(null);
   const [copySuccess, setCopySuccess] = useState(false);
   const [copyBinarySuccess, setCopyBinarySuccess] = useState(false);
@@ -100,6 +118,7 @@ export default function TeacherAdmin() {
 
   // Status Filter for Research & Completion: 'all' | 'both' | 'pre_only' | 'post_only' | 'hero_done' | 'certified'
   const [statusFilter, setStatusFilter] = useState<'all' | 'both' | 'pre_only' | 'post_only' | 'hero_done' | 'certified'>('all');
+  const [sortBy, setSortBy] = useState<'recent' | 'post_desc' | 'post_asc' | 'pre_desc' | 'gain_desc' | 'xp_desc' | 'name_asc'>('recent');
 
   // Edit Student Modal States
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
@@ -111,6 +130,32 @@ export default function TeacherAdmin() {
   const [editCustomSchool, setEditCustomSchool] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editSuccessToast, setEditSuccessToast] = useState<string | null>(null);
+
+  // Manage Mode (Bulk Delete) & Add Student Modal States
+  const [manageMode, setManageMode] = useState(false);
+  const [selectedHashes, setSelectedHashes] = useState<string[]>([]);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [addRealName, setAddRealName] = useState('');
+  const [addNickname, setAddNickname] = useState('');
+  const [addIdCode, setAddIdCode] = useState('');
+  const [addGrade, setAddGrade] = useState('ม.2');
+  const [addSchool, setAddSchool] = useState('');
+  const [addCustomSchool, setAddCustomSchool] = useState('');
+  const [addPreScore, setAddPreScore] = useState('');
+  const [addPostScore, setAddPostScore] = useState('');
+  const [isSavingAdd, setIsSavingAdd] = useState(false);
+
+  // Unified In-App Warning / Confirmation Modal (for Edit, Delete, Bulk Delete)
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    detail?: string;
+    tone: 'danger' | 'primary';
+    confirmLabel: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+  const [isConfirmRunning, setIsConfirmRunning] = useState(false);
   const [copyResearchSuccess, setCopyResearchSuccess] = useState(false);
 
   // Pagination State for high student volume (up to 1,600+ students)
@@ -132,12 +177,61 @@ export default function TeacherAdmin() {
   const [showDataDictionary, setShowDataDictionary] = useState(false);
   const [showExportGuide, setShowExportGuide] = useState(false);
   const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
+  const [showTeacherGuide, setShowTeacherGuide] = useState(false);
   const [studentViewMode, setStudentViewMode] = useState<'auto' | 'cards' | 'table'>('auto');
 
-  // Auto fetch real students and cloud settings on mount or authentication
+  // Independent Export Hub Settings (Tab 4: คลาวด์ & ส่งออก — ไม่ผูกมัดกับตัวกรองแท็บรายชื่อโดยไม่ตั้งใจ)
+  const [exportScope, setExportScope] = useState<'all' | 'custom' | 'sync_tab'>('all');
+  const [exportSchool, setExportSchool] = useState<string>('all');
+  const [exportPeriod, setExportPeriod] = useState<string>('all');
+  const [exportSortBy, setExportSortBy] = useState<'recent' | 'post_desc' | 'xp_desc' | 'name_asc'>('recent');
+  const [exportSheets, setExportSheets] = useState({
+    players: true,
+    itemBinary: true,
+    research: true,
+    certificates: true,
+  });
+
+  // Activity / Audit Log State (แสดงในแท็บ คลาวด์ & ส่งออก)
+  const [activityLogs, setActivityLogs] = useState<TeacherActivityLog[]>([]);
+  const [isLoadingLogs, setIsLoadingLogs] = useState(false);
+
+  // Change Teacher Passcode States
+  const [oldPassInput, setOldPassInput] = useState('');
+  const [newPassInput, setNewPassInput] = useState('');
+  const [confirmPassInput, setConfirmPassInput] = useState('');
+  const [passChangeMsg, setPassChangeMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [isChangingPass, setIsChangingPass] = useState(false);
+
+  // Bulk Excel/CSV Student Import States
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importRows, setImportRows] = useState<CreateStudentInput[]>([]);
+  const [importFileName, setImportFileName] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [isImportingBatch, setIsImportingBatch] = useState(false);
+
+  const recordActivity = (action: string, detail: string) => {
+    const actor = player.lineName || player.realName || player.nickname || 'อาจารย์ผู้สอน';
+    logTeacherActivity(action, detail, actor).then((nextLogs) => {
+      if (nextLogs.length > 0) setActivityLogs(nextLogs);
+    });
+  };
+
+  const loadActivityLogs = async () => {
+    setIsLoadingLogs(true);
+    try {
+      const logs = await fetchTeacherActivityLogs();
+      setActivityLogs(logs);
+    } finally {
+      setIsLoadingLogs(false);
+    }
+  };
+
+  // Auto fetch real students, cloud settings, and activity logs on mount or authentication
   useEffect(() => {
     if (admin.isTeacherAuthenticated || sessionStorage.getItem('hd_teacher_auth') === '1') {
       handleRefreshData();
+      loadActivityLogs();
       fetchAppSettings().then((settings) => {
         if (settings) {
           admin.updateSettings(settings);
@@ -146,12 +240,15 @@ export default function TeacherAdmin() {
     }
   }, [admin.isTeacherAuthenticated]);
 
-  // Handle Passcode Login
-  const handleLogin = (e: React.FormEvent) => {
+  // Handle Passcode Login (supports custom cloud passcode)
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (admin.loginTeacher(passcode)) {
+    const latestCode = await fetchTeacherPasscode().catch(() => admin.activePasscode);
+    admin.setActivePasscode(latestCode);
+    if (admin.loginTeacher(passcode, latestCode)) {
       sfx.correct();
       setPassError(false);
+      recordActivity('🔓 เข้าสู่ระบบ', 'ปลดล็อกเข้าหน้าแดชบอร์ดอาจารย์สำเร็จ');
       handleRefreshData();
       fetchAppSettings().then((settings) => {
         if (settings) {
@@ -160,7 +257,210 @@ export default function TeacherAdmin() {
       });
     } else {
       sfx.wrong();
+      recordActivity('⚠️ รหัสผิด', 'พยายามเข้าแดชบอร์ดอาจารย์ (กรอกรหัสไม่ถูกต้อง)');
       setPassError(true);
+    }
+  };
+
+  // Handle Change Teacher Passcode
+  const handleChangeTeacherPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassChangeMsg(null);
+    const currentCode = await fetchTeacherPasscode().catch(() => admin.activePasscode);
+    if (oldPassInput.trim() !== currentCode) {
+      sfx.wrong();
+      setPassChangeMsg({ type: 'err', text: '❌ รหัสผ่านเดิมไม่ถูกต้อง' });
+      return;
+    }
+    if (newPassInput.trim().length < 4) {
+      sfx.wrong();
+      setPassChangeMsg({ type: 'err', text: '❌ รหัสผ่านใหม่ต้องมีอย่างน้อย 4 ตัวอักษร' });
+      return;
+    }
+    if (newPassInput.trim() !== confirmPassInput.trim()) {
+      sfx.wrong();
+      setPassChangeMsg({ type: 'err', text: '❌ รหัสผ่านใหม่ทั้ง 2 ช่องไม่ตรงกัน' });
+      return;
+    }
+    setIsChangingPass(true);
+    try {
+      const ok = await updateTeacherPasscodeCloud(newPassInput.trim());
+      if (ok) {
+        admin.setActivePasscode(newPassInput.trim());
+        sfx.correct();
+        recordActivity('🔐 เปลี่ยนรหัสผ่าน', 'เปลี่ยนรหัสผ่านเข้าสู่แดชบอร์ดอาจารย์ใหม่แล้ว');
+        setOldPassInput('');
+        setNewPassInput('');
+        setConfirmPassInput('');
+        setPassChangeMsg({ type: 'ok', text: '✅ เปลี่ยนรหัสผ่านสำเร็จ! มีผลทันทีกับทุกเครื่อง' });
+      } else {
+        setPassChangeMsg({ type: 'err', text: '❌ บันทึกลงคลาวด์ไม่สำเร็จ กรุณาลองใหม่' });
+      }
+    } finally {
+      setIsChangingPass(false);
+    }
+  };
+
+  // Parse uploaded Excel/CSV file for bulk student import
+  const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImportError(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportFileName(file.name);
+
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const XLSX = await import('xlsx');
+        const data = evt.target?.result;
+        const wb = XLSX.read(data, { type: 'array' });
+        const firstSheet = wb.Sheets[wb.SheetNames[0]];
+        const json = XLSX.utils.sheet_to_json<Record<string, any>>(firstSheet, { defval: '' });
+
+        const parsed: CreateStudentInput[] = [];
+        for (const row of json) {
+          const pick = (keys: string[]) => {
+            for (const k of Object.keys(row)) {
+              const lk = k.trim().toLowerCase();
+              if (keys.some((target) => lk.includes(target))) {
+                const v = String(row[k] ?? '').trim();
+                if (v) return v;
+              }
+            }
+            return '';
+          };
+          const realName = pick(['ชื่อ-นามสกุล', 'ชื่อ-สกุล', 'ชื่อ สกุล', 'ชื่อสกุล', 'ชื่อจริง', 'realname', 'fullname', 'name']);
+          const idCode = pick(['รหัสประจำตัว', 'รหัสนักเรียน', 'รหัสนักศึกษา', 'เลขประจำตัว', 'รหัส', 'idcode', 'id_code', 'id']);
+          const nickname = pick(['ชื่อเล่น', 'nickname']);
+          const grade = pick(['ชั้น', 'ระดับ', 'grade']) || 'ม.2';
+          const school = pick(['โรงเรียน', 'สถาบัน', 'school']) || (selectedSchool !== 'all' ? selectedSchool : 'ไม่ระบุโรงเรียน');
+          const preRaw = pick(['pre', 'ก่อนเรียน']);
+          const postRaw = pick(['post', 'หลังเรียน']);
+
+          if (realName && idCode) {
+            const preNum = preRaw !== '' && !isNaN(Number(preRaw)) ? Number(preRaw) : undefined;
+            const postNum = postRaw !== '' && !isNaN(Number(postRaw)) ? Number(postRaw) : undefined;
+            parsed.push({
+              realName,
+              idCode,
+              nickname: nickname || undefined,
+              grade,
+              school,
+              preTestScore: preNum,
+              postTestScore: postNum,
+            });
+          }
+        }
+
+        if (parsed.length === 0) {
+          setImportError('ไม่พบข้อมูลนักศึกษาในไฟล์ (ต้องมีคอลัมน์ "ชื่อ-นามสกุล" และ "รหัสประจำตัว")');
+          setImportRows([]);
+        } else {
+          setImportRows(parsed);
+        }
+      } catch {
+        setImportError('ไม่สามารถอ่านไฟล์ได้ กรุณาใช้ไฟล์ .xlsx, .xls หรือ .csv');
+        setImportRows([]);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  const handleDownloadImportTemplate = async () => {
+    sfx.click();
+    const XLSX = await import('xlsx');
+    const sampleSchool = selectedSchool !== 'all' ? selectedSchool : 'โรงเรียนตัวอย่างวิทยา';
+    const ws = XLSX.utils.json_to_sheet([
+      {
+        'รหัสประจำตัว (ID)': '67001',
+        'ชื่อ-นามสกุลจริง': 'ด.ช. สมชาย ใจดี',
+        'ชื่อเล่น': 'บอล',
+        'ระดับชั้น': 'ม.2',
+        'โรงเรียน': sampleSchool,
+        'คะแนน Pre-test (%)': '',
+        'คะแนน Post-test (%)': '',
+      },
+      {
+        'รหัสประจำตัว (ID)': '67002',
+        'ชื่อ-นามสกุลจริง': 'ด.ญ. สุดา รักเรียน',
+        'ชื่อเล่น': 'ฟ้า',
+        'ระดับชั้น': 'ม.2',
+        'โรงเรียน': sampleSchool,
+        'คะแนน Pre-test (%)': 60,
+        'คะแนน Post-test (%)': '',
+      },
+      {
+        'รหัสประจำตัว (ID)': '67003',
+        'ชื่อ-นามสกุลจริง': 'นาย กิตติพงษ์ มั่นคง',
+        'ชื่อเล่น': 'กิต',
+        'ระดับชั้น': 'ม.3',
+        'โรงเรียน': sampleSchool,
+        'คะแนน Pre-test (%)': 55,
+        'คะแนน Post-test (%)': 90,
+      },
+    ]);
+    ws['!cols'] = [
+      { wch: 20 },
+      { wch: 26 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 26 },
+      { wch: 20 },
+      { wch: 20 },
+    ];
+
+    const guideWs = XLSX.utils.aoa_to_sheet([
+      ['คำแนะนำการเตรียมไฟล์ Excel สำหรับนำเข้ารายชื่อนักศึกษา'],
+      ['1. คอลัมน์ที่จำเป็นต้องมี: "รหัสประจำตัว (ID)" และ "ชื่อ-นามสกุลจริง"'],
+      ['2. คอลัมน์เสริม (เว้นว่างได้): ชื่อเล่น, ระดับชั้น (ค่าเริ่มต้น ม.2), โรงเรียน, คะแนน Pre-test (%), คะแนน Post-test (%)'],
+      ['3. สามารถเพิ่มรายชื่อได้ไม่จำกัดจำนวนแถวในชีตแรก (เช่น ทั้งห้อง 40-100+ คน) แล้วบันทึกเป็น .xlsx หรือ .csv'],
+      ['4. ลบหรือแก้ไข 3 แถวตัวอย่างในชีต "รายชื่อนักศึกษา" ก่อนอัปโหลดได้เลย'],
+    ]);
+    guideWs['!cols'] = [{ wch: 90 }];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'รายชื่อนักศึกษา');
+    XLSX.utils.book_append_sheet(wb, guideWs, 'คำแนะนำ');
+    XLSX.writeFile(wb, 'Student_Import_Template.xlsx');
+  };
+
+  const handleConfirmBulkImport = async () => {
+    if (importRows.length === 0) return;
+    setIsImportingBatch(true);
+    try {
+      const res = await createStudentsBatchCloud(importRows, admin.activePasscode);
+      if (res.ok && res.inserted.length > 0) {
+        const added: StudentRecord[] = res.inserted.map((r, i) => ({
+          no: i + 1,
+          userIdHash: r.userIdHash,
+          idCode: r.idCode,
+          realName: r.realName,
+          nickname: r.nickname,
+          grade: r.grade,
+          school: r.school,
+          preTestScore: r.preTestScore,
+          postTestScore: r.postTestScore,
+          gainDelta: r.preTestScore !== undefined && r.postTestScore !== undefined ? r.postTestScore - r.preTestScore : undefined,
+          stagesCompletedCount: 0,
+          totalStages: 20,
+          totalXP: 0,
+          level: 1,
+          lastActiveAt: r.createdAt,
+          createdAt: r.createdAt,
+        }));
+        setStudents((prev) => [...added, ...prev]);
+        setShowImportModal(false);
+        setImportRows([]);
+        setImportFileName('');
+        sfx.correct();
+        recordActivity('📥 นำเข้า Excel/CSV', `นำเข้ารายชื่อนักศึกษา ${added.length} คนจากไฟล์ ${importFileName}`);
+        setEditSuccessToast(`✅ นำเข้ารายชื่อนักศึกษา ${added.length} คนเรียบร้อยแล้ว!`);
+        setTimeout(() => setEditSuccessToast(null), 3500);
+      } else {
+        setImportError('เกิดข้อผิดพลาดในการบันทึกลงฐานข้อมูลคลาวด์ กรุณาลองใหม่');
+      }
+    } finally {
+      setIsImportingBatch(false);
     }
   };
 
@@ -169,7 +469,7 @@ export default function TeacherAdmin() {
     setIsLoading(true);
     setFetchError(null);
     try {
-      const res = await fetchAdminStudents();
+      const res = await fetchAdminStudents(admin.activePasscode);
       if (res.ok && res.students && res.students.length > 0) {
         setStudents(res.students);
         setEditSuccessToast(`🔄 ดึงข้อมูลสดสำเร็จแล้ว! พบบัญชีนักเรียนทั้งหมด ${res.students.length} คน`);
@@ -225,29 +525,37 @@ export default function TeacherAdmin() {
   };
 
   // 1-Click Cleanup all simulated load test students (1,600 users) safely
-  const handleCleanupLoadTest = async () => {
-    const ok = window.confirm(
-      '⚠️ ยืนยันการล้างข้อมูลจำลอง 1,600 คนออกทั้งหมดหรือไม่?\n\n(ระบบจะลบเฉพาะข้อมูลที่สร้างขึ้นเพื่อทดสอบโหลดเท่านั้น ข้อมูลนักเรียนจริง 55 คนจะปลอดภัยและคงอยู่ครบถ้วน 100%)'
-    );
-    if (!ok) return;
-
+  const handleCleanupLoadTest = () => {
     sfx.click();
-    setIsCleaningLoadTest(true);
-    try {
-      const res = await cleanupLoadTestStudents('wu2535');
-      if (res.ok) {
-        sfx.correct();
-        setEditSuccessToast(`🧹 ล้างข้อมูลจำลองสำเร็จแล้ว (${res.count || 0} คน) คืนค่าสู่ข้อมูลจริงเรียบร้อย`);
-        setTimeout(() => setEditSuccessToast(null), 4000);
-        await handleRefreshData();
-      } else {
-        alert('เกิดข้อผิดพลาดในการล้างข้อมูล: ' + res.error);
-      }
-    } catch (err) {
-      alert('เกิดข้อผิดพลาด: ' + String(err));
-    } finally {
-      setIsCleaningLoadTest(false);
-    }
+    setConfirmDialog({
+      title: 'ยืนยันการล้างข้อมูลจำลอง 1,600 คน?',
+      message: 'ระบบจะลบเฉพาะข้อมูลที่สร้างขึ้นเพื่อทดสอบโหลดทั้งหมด',
+      detail: 'ข้อมูลนักเรียนจริงทั้งหมดจะปลอดภัยและคงอยู่ครบถ้วน 100%',
+      confirmLabel: '🧹 ล้างข้อมูลจำลอง',
+      tone: 'danger',
+      onConfirm: async () => {
+        setIsCleaningLoadTest(true);
+        try {
+          const res = await cleanupLoadTestStudents(admin.activePasscode);
+          if (res.ok) {
+            sfx.correct();
+            setEditSuccessToast(`🧹 ล้างข้อมูลจำลองสำเร็จแล้ว (${res.count || 0} คน) คืนค่าสู่ข้อมูลจริงเรียบร้อย`);
+            setTimeout(() => setEditSuccessToast(null), 4000);
+            await handleRefreshData();
+          } else {
+            sfx.wrong();
+            setEditSuccessToast(`⚠️ เกิดข้อผิดพลาดในการล้างข้อมูล: ${res.error || 'ลองใหม่อีกครั้ง'}`);
+            setTimeout(() => setEditSuccessToast(null), 4000);
+          }
+        } catch (err) {
+          sfx.wrong();
+          setEditSuccessToast(`⚠️ เกิดข้อผิดพลาด: ${String(err)}`);
+          setTimeout(() => setEditSuccessToast(null), 4000);
+        } finally {
+          setIsCleaningLoadTest(false);
+        }
+      },
+    });
   };
 
   // ดึงรายชื่อโรงเรียนจริงทั้งหมดที่มีในระบบเพื่อใช้ในตัวกรอง
@@ -258,7 +566,7 @@ export default function TeacherAdmin() {
 
   // กรองข้อมูลนักเรียนตาม คำค้นหา, ระดับชั้น, โรงเรียน, และช่วงเวลา
   const filteredStudents = useMemo(() => {
-    return students.filter((s) => {
+    const list = students.filter((s) => {
       const matchSearch =
         !searchQuery ||
         s.realName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -281,23 +589,33 @@ export default function TeacherAdmin() {
           const d = new Date(rawDate);
           if (isNaN(d.getTime())) {
             matchPeriod = false;
-          } else if (selectedPeriod === 'today') {
+          } else if (selectedPeriod === 'today' || selectedPeriod === 'today_morning' || selectedPeriod === 'today_afternoon') {
             const today = new Date();
-            matchPeriod =
+            const isToday =
               d.getFullYear() === today.getFullYear() &&
               d.getMonth() === today.getMonth() &&
               d.getDate() === today.getDate();
+            if (!isToday) {
+              matchPeriod = false;
+            } else if (selectedPeriod === 'today_morning') {
+              matchPeriod = d.getHours() < 12;
+            } else if (selectedPeriod === 'today_afternoon') {
+              matchPeriod = d.getHours() >= 12;
+            }
           } else if (selectedPeriod === '7days') {
             matchPeriod = Date.now() - d.getTime() <= 7 * 24 * 60 * 60 * 1000;
           } else if (selectedPeriod === '30days') {
             matchPeriod = Date.now() - d.getTime() <= 30 * 24 * 60 * 60 * 1000;
           } else if (selectedPeriod === 'custom') {
-            if (customStartDate) {
-              const start = new Date(customStartDate + 'T00:00:00');
+            const fallbackDay = new Date().toISOString().slice(0, 10);
+            if (customStartDate || customStartTime !== '00:00') {
+              const sDate = customStartDate || fallbackDay;
+              const start = new Date(`${sDate}T${customStartTime || '00:00'}:00`);
               if (d < start) matchPeriod = false;
             }
-            if (customEndDate) {
-              const end = new Date(customEndDate + 'T23:59:59');
+            if (customEndDate || customEndTime !== '23:59') {
+              const eDate = customEndDate || customStartDate || fallbackDay;
+              const end = new Date(`${eDate}T${customEndTime || '23:59'}:59`);
               if (d > end) matchPeriod = false;
             }
           }
@@ -319,12 +637,32 @@ export default function TeacherAdmin() {
 
       return matchSearch && matchGrade && matchSchool && matchPeriod && matchStatus;
     });
-  }, [students, searchQuery, selectedGrade, selectedSchool, selectedPeriod, customStartDate, customEndDate, statusFilter]);
+
+    if (sortBy === 'post_desc') {
+      return [...list].sort((a, b) => (b.postTestScore ?? -1) - (a.postTestScore ?? -1) || (b.totalXP ?? 0) - (a.totalXP ?? 0));
+    }
+    if (sortBy === 'post_asc') {
+      return [...list].sort((a, b) => (a.postTestScore ?? 999) - (b.postTestScore ?? 999));
+    }
+    if (sortBy === 'pre_desc') {
+      return [...list].sort((a, b) => (b.preTestScore ?? -1) - (a.preTestScore ?? -1) || (b.totalXP ?? 0) - (a.totalXP ?? 0));
+    }
+    if (sortBy === 'gain_desc') {
+      return [...list].sort((a, b) => (b.gainDelta ?? -999) - (a.gainDelta ?? -999) || (b.postTestScore ?? -1) - (a.postTestScore ?? -1));
+    }
+    if (sortBy === 'xp_desc') {
+      return [...list].sort((a, b) => (b.totalXP ?? 0) - (a.totalXP ?? 0));
+    }
+    if (sortBy === 'name_asc') {
+      return [...list].sort((a, b) => (a.realName || '').localeCompare(b.realName || '', 'th'));
+    }
+    return list;
+  }, [students, searchQuery, selectedGrade, selectedSchool, selectedPeriod, customStartDate, customEndDate, customStartTime, customEndTime, statusFilter, sortBy]);
 
   // Reset pagination to page 1 whenever any filter changes
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedGrade, selectedSchool, selectedPeriod, customStartDate, customEndDate, statusFilter]);
+  }, [searchQuery, selectedGrade, selectedSchool, selectedPeriod, customStartDate, customEndDate, customStartTime, customEndTime, statusFilter, sortBy]);
 
   // Total pages and sliced students for ultra-smooth DOM rendering (no lag even with 1,600+ students)
   const totalPages = useMemo(() => {
@@ -357,6 +695,15 @@ export default function TeacherAdmin() {
       !admin.allowBypassStages
     ) {
       return 'pre_only';
+    }
+    // 2.5 โหมดเรียนรู้ในคาบ (เล่นด่าน 1-8 + AI โดยไม่บังคับติด Pre-test และยังไม่เปิด Post-test)
+    if (
+      !admin.preTestEnabled &&
+      !admin.requirePreTestBeforePlaying &&
+      !admin.postTestEnabled &&
+      !admin.allowBypassStages
+    ) {
+      return 'gameplay';
     }
     // 3. โหมดคุมสอบหลังเรียนในห้องเรียน
     if (
@@ -401,8 +748,8 @@ export default function TeacherAdmin() {
       title = 'โหมดสอบก่อนเรียนในชั้นเรียน (Pre-test Only)';
     } else if (presetKey === 'gameplay') {
       updates = {
-        preTestEnabled: true,
-        requirePreTestBeforePlaying: true,
+        preTestEnabled: false,
+        requirePreTestBeforePlaying: false,
         postTestEnabled: false,
         allowBypassStages: false,
       };
@@ -443,9 +790,10 @@ export default function TeacherAdmin() {
       ...updates,
     };
     admin.updateSettings(updates);
-    const ok = await saveAppSettingsToCloud(nextSettings, 'wu2535');
+    const ok = await saveAppSettingsToCloud(nextSettings, admin.activePasscode);
     if (ok) {
       sfx.correct();
+      recordActivity('⚡ เปลี่ยนโหมดสอบ', `สลับเป็น "${title}"`);
       setEditSuccessToast(`✅ เปิดใช้งาน "${title}" เรียบร้อยแล้ว (ซิงค์ไปยังผู้เรียนทุกคนทันที)`);
       setTimeout(() => setEditSuccessToast(null), 3500);
     }
@@ -481,16 +829,16 @@ export default function TeacherAdmin() {
     });
   };
 
-  // Analytics & Educational Research Statistics calculated strictly from REAL filtered data
-  const analytics = useMemo(() => {
-    const total = filteredStudents.length;
-    const preScores = filteredStudents
+  // Analytics & Educational Research Statistics helper (reusable for any student slice)
+  const computeAnalytics = (list: StudentRecord[]) => {
+    const total = list.length;
+    const preScores = list
       .filter((s) => s.preTestScore !== undefined && s.preTestScore !== null && !isNaN(s.preTestScore))
       .map((s) => s.preTestScore!);
-    const postScores = filteredStudents
+    const postScores = list
       .filter((s) => s.postTestScore !== undefined && s.postTestScore !== null && !isNaN(s.postTestScore))
       .map((s) => s.postTestScore!);
-    const certCount = filteredStudents.filter((s) => !!s.certificateNo).length;
+    const certCount = list.filter((s) => !!s.certificateNo).length;
 
     // Helper function for Mean & Standard Deviation (SD)
     const calcStats = (vals: number[]) => {
@@ -517,7 +865,7 @@ export default function TeacherAdmin() {
         : null;
 
     // Paired Students (Students who took BOTH Pre and Post test) - Core research sample
-    const paired = filteredStudents.filter(
+    const paired = list.filter(
       (s) =>
         s.preTestScore !== undefined &&
         s.preTestScore !== null &&
@@ -581,7 +929,7 @@ export default function TeacherAdmin() {
     }
 
     // 3. Refusal Skills Stats (Part 4)
-    const pairedSkills = filteredStudents.filter(
+    const pairedSkills = list.filter(
       (s) =>
         s.preTestSkillScore !== undefined &&
         !isNaN(s.preTestSkillScore) &&
@@ -593,7 +941,7 @@ export default function TeacherAdmin() {
     const skillDeltaStats = calcStats(pairedSkills.map((s) => s.postTestSkillScore! - s.preTestSkillScore!));
 
     // 4. Chatbot Evaluation (Part 5 - 7 Items Likert 1-5)
-    const evalScores = filteredStudents
+    const evalScores = list
       .filter((s) => s.evalPart5Avg !== undefined && !isNaN(s.evalPart5Avg))
       .map((s) => s.evalPart5Avg!);
     const evalStats = calcStats(evalScores);
@@ -621,7 +969,58 @@ export default function TeacherAdmin() {
       evalStats,
       evalCount: evalScores.length,
     };
-  }, [filteredStudents]);
+  };
+
+  const analytics = useMemo(() => computeAnalytics(filteredStudents), [filteredStudents]);
+
+  // Independent Export Target List for Tab 4 (คลาวด์ & ส่งออก)
+  const exportTargetStudents = useMemo(() => {
+    if (exportScope === 'sync_tab') return filteredStudents;
+    let list = students;
+    if (exportScope === 'custom') {
+      list = students.filter((s) => {
+        const matchSchool = exportSchool === 'all' || s.school?.trim() === exportSchool;
+        let matchPeriod = true;
+        if (exportPeriod !== 'all') {
+          const rawDate = s.postTestAt || s.preTestAt || s.createdAt || s.lastActiveAt;
+          const d = rawDate ? new Date(rawDate) : null;
+          if (!d || isNaN(d.getTime())) {
+            matchPeriod = false;
+          } else if (exportPeriod === 'today' || exportPeriod === 'today_morning' || exportPeriod === 'today_afternoon') {
+            const today = new Date();
+            const isToday =
+              d.getFullYear() === today.getFullYear() &&
+              d.getMonth() === today.getMonth() &&
+              d.getDate() === today.getDate();
+            if (!isToday) matchPeriod = false;
+            else if (exportPeriod === 'today_morning') matchPeriod = d.getHours() < 12;
+            else if (exportPeriod === 'today_afternoon') matchPeriod = d.getHours() >= 12;
+          } else if (exportPeriod === '7days') {
+            matchPeriod = Date.now() - d.getTime() <= 7 * 24 * 60 * 60 * 1000;
+          } else if (exportPeriod === '30days') {
+            matchPeriod = Date.now() - d.getTime() <= 30 * 24 * 60 * 60 * 1000;
+          }
+        }
+        return matchSchool && matchPeriod;
+      });
+    }
+
+    if (exportSortBy === 'post_desc') {
+      return [...list].sort((a, b) => (b.postTestScore ?? -1) - (a.postTestScore ?? -1));
+    }
+    if (exportSortBy === 'xp_desc') {
+      return [...list].sort((a, b) => (b.totalXP ?? 0) - (a.totalXP ?? 0));
+    }
+    if (exportSortBy === 'name_asc') {
+      return [...list].sort((a, b) => (a.realName || '').localeCompare(b.realName || '', 'th'));
+    }
+    return list;
+  }, [exportScope, exportSchool, exportPeriod, exportSortBy, students, filteredStudents]);
+
+  const exportTargetAnalytics = useMemo(
+    () => computeAnalytics(exportTargetStudents),
+    [exportTargetStudents]
+  );
 
   // Open Edit Student Modal
   const handleOpenEdit = (student: StudentRecord, e?: React.MouseEvent) => {
@@ -646,102 +1045,241 @@ export default function TeacherAdmin() {
     }
   };
 
-  // Save Student Updates to local state and Google Sheets cloud
-  const handleSaveEdit = async () => {
+  // Save Student Updates (shows warning/confirmation modal before writing to cloud)
+  const handleSaveEdit = () => {
     if (!editingStudent) return;
     sfx.click();
-    setIsSavingEdit(true);
 
+    const target = editingStudent;
     const finalSchool =
       editSchool === OTHER_SCHOOL_VALUE ? editCustomSchool.trim() : (editSchool || editCustomSchool.trim());
 
     const updates = {
-      realName: editRealName.trim() || editingStudent.realName,
-      nickname: editNickname.trim() || editingStudent.nickname,
-      idCode: editIdCode.trim() || editingStudent.idCode,
-      grade: editGrade.trim() || editingStudent.grade,
-      school: finalSchool || editingStudent.school,
+      realName: editRealName.trim() || target.realName,
+      nickname: editNickname.trim() || target.nickname,
+      idCode: editIdCode.trim() || target.idCode,
+      grade: editGrade.trim() || target.grade,
+      school: finalSchool || target.school,
     };
 
-    // 1. Update local state immediately
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (
-          (s.userIdHash && s.userIdHash === editingStudent.userIdHash) ||
-          (s.idCode && s.idCode === editingStudent.idCode)
-        ) {
-          return {
-            ...s,
-            ...updates,
-          };
-        }
-        return s;
-      })
-    );
+    setConfirmDialog({
+      title: '⚠️ ยืนยันการแก้ไขข้อมูลนักศึกษา',
+      message: `ต้องการบันทึกการเปลี่ยนแปลงข้อมูลของ "${target.realName}" หรือไม่?`,
+      detail: `ชื่อ: ${updates.realName} · รหัส: ${updates.idCode} · ชั้น: ${updates.grade} · โรงเรียน: ${updates.school}`,
+      tone: 'primary',
+      confirmLabel: '✓ ยืนยันบันทึกการแก้ไข',
+      onConfirm: async () => {
+        setIsSavingEdit(true);
+        setStudents((prev) =>
+          prev.map((s) => {
+            if (
+              (s.userIdHash && s.userIdHash === target.userIdHash) ||
+              (s.idCode && s.idCode === target.idCode)
+            ) {
+              return { ...s, ...updates };
+            }
+            return s;
+          })
+        );
 
-    if (
-      selectedStudent &&
-      ((selectedStudent.userIdHash && selectedStudent.userIdHash === editingStudent.userIdHash) ||
-        (selectedStudent.idCode && selectedStudent.idCode === editingStudent.idCode))
-    ) {
-      setSelectedStudent((prev) => (prev ? { ...prev, ...updates } : null));
+        if (
+          selectedStudent &&
+          ((selectedStudent.userIdHash && selectedStudent.userIdHash === target.userIdHash) ||
+            (selectedStudent.idCode && selectedStudent.idCode === target.idCode))
+        ) {
+          setSelectedStudent((prev) => (prev ? { ...prev, ...updates } : null));
+        }
+
+        try {
+          await updateStudentProfileCloud(
+            target.userIdHash,
+            target.idCode,
+            updates,
+            target.realName,
+            admin.activePasscode
+          );
+          sfx.correct();
+          recordActivity('✏️ แก้ไขข้อมูล', `แก้ไขข้อมูล "${updates.realName}" (ID: ${updates.idCode})`);
+          setEditSuccessToast('✅ บันทึกการแก้ไขข้อมูลเรียบร้อยแล้ว!');
+          setTimeout(() => setEditSuccessToast(null), 3000);
+        } catch (err) {
+          console.warn('[TeacherAdmin] cloud save error:', err);
+        } finally {
+          setIsSavingEdit(false);
+          setEditingStudent(null);
+        }
+      },
+    });
+  };
+
+  // Toggle selection for bulk delete in Manage Mode
+  const toggleSelectHash = (hash: string) => {
+    setSelectedHashes((prev) =>
+      prev.includes(hash) ? prev.filter((h) => h !== hash) : [...prev, hash]
+    );
+  };
+
+  // Bulk delete selected students (with In-App Warning Modal)
+  const handleBulkDelete = () => {
+    if (selectedHashes.length === 0) return;
+    sfx.click();
+    const hashesToDelete = [...selectedHashes];
+    setConfirmDialog({
+      title: `⚠️ ยืนยันการลบข้อมูล ${hashesToDelete.length} รายการ`,
+      message: `คุณกำลังจะลบรายชื่อนักศึกษาที่เลือกทั้งหมด ${hashesToDelete.length} คน ออกจากระบบและฐานข้อมูลคลาวด์`,
+      detail: 'การลบข้อมูลนี้จะลบทั้งประวัติคะแนนและสถิติของรายชื่อที่เลือกออกถาวร ไม่สามารถกู้คืนได้',
+      tone: 'danger',
+      confirmLabel: `🗑️ ยืนยันลบ ${hashesToDelete.length} คน`,
+      onConfirm: async () => {
+        setIsBulkDeleting(true);
+        try {
+          const ok = await deleteStudentsBatchCloud(hashesToDelete, admin.activePasscode);
+          if (ok) {
+            setStudents((prev) => prev.filter((s) => !hashesToDelete.includes(s.userIdHash)));
+            setSelectedHashes([]);
+            setManageMode(false);
+            sfx.correct();
+            recordActivity('🗑️ ลบหลายคน', `ลบรายชื่อนักศึกษาที่เลือก ${hashesToDelete.length} คน`);
+            setEditSuccessToast(`🗑️ ลบรายชื่อที่เลือก ${hashesToDelete.length} คนเรียบร้อยแล้ว`);
+            setTimeout(() => setEditSuccessToast(null), 3500);
+          } else {
+            sfx.wrong();
+            setEditSuccessToast('⚠️ ไม่สามารถลบข้อมูลบางส่วนได้ กรุณาลองใหม่อีกครั้ง');
+            setTimeout(() => setEditSuccessToast(null), 3500);
+          }
+        } finally {
+          setIsBulkDeleting(false);
+        }
+      },
+    });
+  };
+
+  // Open & Save Add Student Modal
+  const openAddStudentModal = () => {
+    sfx.click();
+    setAddRealName('');
+    setAddNickname('');
+    setAddIdCode('');
+    setAddGrade('ม.2');
+    setAddSchool(selectedSchool !== 'all' ? selectedSchool : '');
+    setAddCustomSchool('');
+    setAddPreScore('');
+    setAddPostScore('');
+    setShowAddModal(true);
+  };
+
+  const handleAddStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalSchool = addSchool === OTHER_SCHOOL_VALUE ? addCustomSchool.trim() : addSchool.trim();
+    if (!addRealName.trim() || !addIdCode.trim() || !finalSchool) {
+      sfx.wrong();
+      setEditSuccessToast('⚠️ กรุณากรอกชื่อ-นามสกุลจริง, รหัสประจำตัว และโรงเรียนให้ครบถ้วน');
+      setTimeout(() => setEditSuccessToast(null), 3500);
+      return;
     }
 
-    // 2. Dispatch to cloud
+    const preVal = addPreScore.trim() !== '' ? Number(addPreScore) : undefined;
+    const postVal = addPostScore.trim() !== '' ? Number(addPostScore) : undefined;
+    if ((preVal !== undefined && (isNaN(preVal) || preVal < 0 || preVal > 100)) ||
+        (postVal !== undefined && (isNaN(postVal) || postVal < 0 || postVal > 100))) {
+      sfx.wrong();
+      setEditSuccessToast('⚠️ คะแนน Pre-test / Post-test ต้องอยู่ระหว่าง 0 ถึง 100');
+      setTimeout(() => setEditSuccessToast(null), 3500);
+      return;
+    }
+
+    setIsSavingAdd(true);
     try {
-      await updateStudentProfileCloud(
-        editingStudent.userIdHash,
-        editingStudent.idCode,
-        updates,
-        editingStudent.realName,
-        'wu2535'
+      const res = await createStudentCloud(
+        {
+          realName: addRealName.trim(),
+          nickname: addNickname.trim() || undefined,
+          idCode: addIdCode.trim(),
+          grade: addGrade,
+          school: finalSchool,
+          preTestScore: preVal,
+          postTestScore: postVal,
+        },
+        admin.activePasscode
       );
-      setEditSuccessToast('✅ บันทึกข้อมูลนักเรียนสำเร็จแล้ว!');
-      setTimeout(() => setEditSuccessToast(null), 3000);
-    } catch (err) {
-      console.warn('[TeacherAdmin] cloud save error:', err);
+      if (res.ok && res.userIdHash) {
+        const nowIso = new Date().toISOString();
+        const newRecord: StudentRecord = {
+          no: 1,
+          userIdHash: res.userIdHash,
+          idCode: addIdCode.trim(),
+          realName: addRealName.trim(),
+          nickname: (addNickname.trim() || addRealName.trim().split(' ')[0] || 'นักสืบ'),
+          grade: addGrade,
+          school: finalSchool,
+          preTestScore: preVal,
+          preTestAt: preVal !== undefined ? nowIso : undefined,
+          postTestScore: postVal,
+          postTestAt: postVal !== undefined ? nowIso : undefined,
+          gainDelta: preVal !== undefined && postVal !== undefined ? postVal - preVal : undefined,
+          stagesCompletedCount: 0,
+          totalStages: 20,
+          totalXP: 0,
+          level: 1,
+          lastActiveAt: nowIso,
+          createdAt: nowIso,
+        };
+        setStudents((prev) => [newRecord, ...prev]);
+        setShowAddModal(false);
+        sfx.correct();
+        recordActivity('➕ เพิ่มนักศึกษา', `เพิ่ม "${newRecord.realName}" (ID: ${newRecord.idCode}, ${newRecord.school})`);
+        setEditSuccessToast(`✅ เพิ่มรายชื่อ "${newRecord.realName}" เข้าระบบเรียบร้อยแล้ว!`);
+        setTimeout(() => setEditSuccessToast(null), 3500);
+      } else {
+        sfx.wrong();
+        setEditSuccessToast('⚠️ เกิดข้อผิดพลาดในการบันทึกข้อมูลลงคลาวด์ กรุณาลองใหม่');
+        setTimeout(() => setEditSuccessToast(null), 3500);
+      }
     } finally {
-      setIsSavingEdit(false);
-      setEditingStudent(null);
+      setIsSavingAdd(false);
     }
   };
 
-  // Delete Mock / Test Data
-  const handleDeleteStudent = async (student: StudentRecord, e?: React.MouseEvent) => {
+  // Delete Student (with In-App Warning Modal)
+  const handleDeleteStudent = (student: StudentRecord, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     sfx.click();
-    const confirmDelete = window.confirm(
-      `⚠️ ยืนยันการลบข้อมูลของ "${student.realName}" (ID: ${student.idCode || '-'}) ออกจากระบบงานวิจัยหรือไม่?\n\n(ระบบจะลบข้อมูลออกจากฐานข้อมูลคลาวด์ เพื่อให้ข้อมูลสถิติงวดนี้สะอาดถูกต้อง)`
-    );
-    if (!confirmDelete) return;
-
-    // Optimistically remove from state
-    setStudents((prev) =>
-      prev.filter(
-        (s) =>
-          !(
-            (s.userIdHash && s.userIdHash === student.userIdHash) ||
-            (s.idCode && s.idCode === student.idCode && s.realName === student.realName)
+    setConfirmDialog({
+      title: '⚠️ ยืนยันการลบข้อมูลนักศึกษา',
+      message: `ต้องการลบข้อมูลของ "${student.realName}" (ID: ${student.idCode || '-'}) ออกจากระบบใช่หรือไม่?`,
+      detail: 'ระบบจะลบข้อมูลและคะแนนออกจากฐานข้อมูลคลาวด์ Supabase ถาวร เพื่อให้ข้อมูลสถิติสะอาดถูกต้อง',
+      tone: 'danger',
+      confirmLabel: '🗑️ ยืนยันลบข้อมูล',
+      onConfirm: async () => {
+        setStudents((prev) =>
+          prev.filter(
+            (s) =>
+              !(
+                (s.userIdHash && s.userIdHash === student.userIdHash) ||
+                (s.idCode && s.idCode === student.idCode && s.realName === student.realName)
+              )
           )
-      )
-    );
+        );
 
-    if (
-      selectedStudent &&
-      ((selectedStudent.userIdHash && selectedStudent.userIdHash === student.userIdHash) ||
-        (selectedStudent.idCode && selectedStudent.idCode === student.idCode))
-    ) {
-      setSelectedStudent(null);
-    }
+        if (
+          selectedStudent &&
+          ((selectedStudent.userIdHash && selectedStudent.userIdHash === student.userIdHash) ||
+            (selectedStudent.idCode && selectedStudent.idCode === student.idCode))
+        ) {
+          setSelectedStudent(null);
+        }
 
-    // Dispatch delete to cloud
-    try {
-      await deleteStudentCloud(student.userIdHash, student.idCode, 'wu2535');
-      setEditSuccessToast('🗑️ ลบข้อมูลทดสอบเรียบร้อยแล้ว');
-      setTimeout(() => setEditSuccessToast(null), 3000);
-    } catch (err) {
-      console.warn('[TeacherAdmin] delete error:', err);
-    }
+        try {
+          await deleteStudentCloud(student.userIdHash, student.idCode, admin.activePasscode);
+          sfx.correct();
+          recordActivity('🗑️ ลบข้อมูล', `ลบ "${student.realName}" (ID: ${student.idCode || '-'})`);
+          setEditSuccessToast(`🗑️ ลบข้อมูล "${student.realName}" เรียบร้อยแล้ว`);
+          setTimeout(() => setEditSuccessToast(null), 3000);
+        } catch (err) {
+          console.warn('[TeacherAdmin] delete error:', err);
+        }
+      },
+    });
   };
 
   // Copy Complete Academic Research Summary to Clipboard
@@ -876,10 +1414,13 @@ export default function TeacherAdmin() {
   }, [filteredStudents]);
 
   // 1-Tap TSV Clipboard Copy
-  const handleCopyTableToClipboard = () => {
+  const handleCopyTableToClipboard = (targetList?: StudentRecord[] | React.MouseEvent) => {
     sfx.click();
-    if (students.length === 0) {
-      alert('ยังไม่มีข้อมูลนักเรียนในระบบ');
+    const list = Array.isArray(targetList) ? targetList : filteredStudents;
+    if (list.length === 0) {
+      sfx.wrong();
+      setEditSuccessToast('⚠️ ยังไม่มีข้อมูลนักเรียนในกลุ่มที่เลือก');
+      setTimeout(() => setEditSuccessToast(null), 3000);
       return;
     }
 
@@ -905,7 +1446,7 @@ export default function TeacherAdmin() {
       'วันเวลาเข้าใช้งานล่าสุด',
     ];
 
-    const rows = filteredStudents.map((s, idx) => [
+    const rows = list.map((s, idx) => [
       idx + 1,
       s.idCode || '-',
       s.realName || '-',
@@ -938,8 +1479,11 @@ export default function TeacherAdmin() {
   // 1-Tap SPSS Binary (1/0) TSV Clipboard Copy
   const handleCopyBinaryToClipboard = () => {
     sfx.click();
-    if (filteredStudents.length === 0) {
-      alert('ยังไม่มีข้อมูลนักเรียนที่ตรงกับตัวกรอง');
+    const list = filteredStudents;
+    if (list.length === 0) {
+      sfx.wrong();
+      setEditSuccessToast('⚠️ ยังไม่มีข้อมูลนักเรียนที่ตรงกับตัวกรอง');
+      setTimeout(() => setEditSuccessToast(null), 3000);
       return;
     }
 
@@ -960,7 +1504,7 @@ export default function TeacherAdmin() {
 
     const KNOWLEDGE_KEYS = PART3_KNOWLEDGE_QUESTIONS.map((q) => q.correctIndex);
 
-    const rows = filteredStudents.map((s) => {
+    const rows = list.map((s) => {
       const preK = s.preTestKnowledgeAnswers || [];
       const postK = s.postTestKnowledgeAnswers || [];
       const preS = s.preTestSkillAnswers || [];
@@ -1007,10 +1551,17 @@ export default function TeacherAdmin() {
   };
 
   // ดาวน์โหลดไฟล์ CSV รูปแบบ 1/0 สำหรับ SPSS / Excel
-  const handleDownloadBinaryCsv = () => {
+  const handleDownloadBinaryCsv = (
+    targetList?: StudentRecord[] | React.MouseEvent,
+    schoolTag?: string,
+    periodTag?: string
+  ) => {
     sfx.click();
-    if (filteredStudents.length === 0) {
-      alert('ยังไม่มีข้อมูลนักเรียนที่ตรงกับตัวกรอง');
+    const list = Array.isArray(targetList) ? targetList : filteredStudents;
+    if (list.length === 0) {
+      sfx.wrong();
+      setEditSuccessToast('⚠️ ยังไม่มีข้อมูลนักเรียนที่ตรงกับตัวกรอง');
+      setTimeout(() => setEditSuccessToast(null), 3000);
       return;
     }
 
@@ -1031,7 +1582,7 @@ export default function TeacherAdmin() {
 
     const KNOWLEDGE_KEYS = PART3_KNOWLEDGE_QUESTIONS.map((q) => q.correctIndex);
 
-    const rows = filteredStudents.map((s) => {
+    const rows = list.map((s) => {
       const preK = s.preTestKnowledgeAnswers || [];
       const postK = s.postTestKnowledgeAnswers || [];
       const preS = s.preTestSkillAnswers || [];
@@ -1079,23 +1630,40 @@ export default function TeacherAdmin() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    const schoolLabel = selectedSchool !== 'all' ? selectedSchool.replace(/[^a-zA-Z0-9ก-๙]/g, '_') : 'all';
-    link.setAttribute('download', `health_detective_spss_binary_${schoolLabel}_${selectedPeriod}.csv`);
+    const schoolVal = schoolTag ?? selectedSchool;
+    const periodVal = periodTag ?? selectedPeriod;
+    const schoolLabel = schoolVal !== 'all' ? schoolVal.replace(/[^a-zA-Z0-9ก-๙]/g, '_') : 'all';
+    link.setAttribute('download', `health_detective_spss_binary_${schoolLabel}_${periodVal}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    recordActivity('📥 ส่งออก CSV (1/0)', `ดาวน์โหลด CSV สำหรับ SPSS (${list.length} คน)`);
   };
 
   // 1-Click Direct Excel (.xlsx) Exporter with All Sheets
-  const handleExportExcel = () => {
+  const handleExportExcel = (
+    targetList?: StudentRecord[] | React.MouseEvent,
+    targetAnalytics?: any,
+    targetOptions?: { school?: string; period?: string; sheets?: typeof exportSheets }
+  ) => {
     sfx.click();
+    const list = Array.isArray(targetList) ? targetList : filteredStudents;
+    const stats = Array.isArray(targetList) && targetAnalytics ? targetAnalytics : analytics;
     setIsExportingExcel(true);
-    setTimeout(() => {
+    setTimeout(async () => {
       try {
-        exportFullExcelWorkbook(filteredStudents, analytics, {
-          school: selectedSchool,
-          period: selectedPeriod,
+        const errMsg = await exportFullExcelWorkbook(list, stats, {
+          school: targetOptions?.school ?? selectedSchool,
+          period: targetOptions?.period ?? selectedPeriod,
+          sheets: targetOptions?.sheets,
         });
+        if (errMsg) {
+          sfx.wrong();
+          setEditSuccessToast(`⚠️ ${errMsg}`);
+          setTimeout(() => setEditSuccessToast(null), 3500);
+        } else {
+          recordActivity('📊 ส่งออก Excel', `ดาวน์โหลดไฟล์ .xlsx (${list.length} คน)`);
+        }
       } finally {
         setIsExportingExcel(false);
       }
@@ -1122,12 +1690,111 @@ export default function TeacherAdmin() {
       googleSheetUrl: key === 'googleSheetUrl' ? value : admin.googleSheetUrl,
     };
     admin.updateSettings(next);
-    saveAppSettingsToCloud(next, 'wu2535').then((ok) => {
+    saveAppSettingsToCloud(next, admin.activePasscode).then((ok) => {
       if (ok) {
+        recordActivity('⚙️ ปรับสวิตช์ตั้งค่า', `ตั้งค่า "${key}" เป็น ${String(value)}`);
         setSaveSuccessMsg(true);
         setTimeout(() => setSaveSuccessMsg(false), 2500);
       }
     });
+  };
+
+  // Shared Pagination Controls for both "รายชื่อ & คะแนน" and "จัดการรายชื่อ"
+  const renderPaginationBar = () => {
+    if (filteredStudents.length === 0) return null;
+    const goPage = (p: number) => {
+      sfx.click();
+      setCurrentPage(p);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    return (
+      <div className="bg-white rounded-3xl p-3.5 shadow-sm border border-slate-200/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+        <div className="text-slate-600 text-xs text-center sm:text-left">
+          แสดง{' '}
+          <b className="text-blue-700 font-extrabold">
+            {pageSize === 'all'
+              ? `1 - ${filteredStudents.length}`
+              : `${Math.min((currentPage - 1) * pageSize + 1, filteredStudents.length)} - ${Math.min(
+                  currentPage * pageSize,
+                  filteredStudents.length
+                )}`}
+          </b>{' '}
+          จากทั้งหมด <b className="text-slate-900 font-extrabold">{filteredStudents.length}</b> คน
+        </div>
+
+        {pageSize !== 'all' && totalPages > 1 && (
+          <div className="flex flex-wrap items-center justify-center gap-1">
+            <button
+              type="button"
+              onClick={() => goPage(Math.max(1, currentPage - 1))}
+              disabled={currentPage === 1}
+              className="w-8 h-8 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+            >
+              ‹
+            </button>
+
+            {Array.from({ length: totalPages }, (_, i) => i + 1)
+              .filter(
+                (p) =>
+                  p === 1 ||
+                  p === totalPages ||
+                  (p >= currentPage - 1 && p <= currentPage + 1)
+              )
+              .map((p, idx, arr) => {
+                const prev = arr[idx - 1];
+                const showEllipsis = prev && p - prev > 1;
+                return (
+                  <React.Fragment key={p}>
+                    {showEllipsis && <span className="px-1 text-slate-400 font-bold">...</span>}
+                    <button
+                      type="button"
+                      onClick={() => goPage(p)}
+                      className={`w-8 h-8 rounded-xl font-bold text-xs transition-all ${
+                        currentPage === p
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {p}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+
+            <button
+              type="button"
+              onClick={() => goPage(Math.min(totalPages, currentPage + 1))}
+              disabled={currentPage === totalPages}
+              className="w-8 h-8 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+            >
+              ›
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-slate-400 font-semibold">แสดงหน้าละ:</span>
+          {[25, 50, 100, 'all'].map((sz) => (
+            <button
+              key={sz}
+              type="button"
+              onClick={() => {
+                sfx.click();
+                setPageSize(sz as any);
+                setCurrentPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                pageSize === sz
+                  ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 border border-transparent'
+              }`}
+            >
+              {sz === 'all' ? 'ทั้งหมด' : sz}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
   };
 
   // =========================================================================
@@ -1158,24 +1825,32 @@ export default function TeacherAdmin() {
             <div>
               <div className="relative">
                 <input
-                  type="password"
+                  type={showPasscode ? 'text' : 'password'}
                   value={passcode}
                   onChange={(e) => {
                     setPasscode(e.target.value);
                     setPassError(false);
                   }}
-                  placeholder="กรุณากรอกรหัสผ่าน (wu2535)"
-                  className={`w-full px-4 py-3.5 rounded-2xl border text-center font-bold tracking-widest text-sm focus:outline-none transition-all ${
+                  placeholder="กรุณากรอกรหัสผ่านอาจารย์"
+                  className={`w-full pl-10 pr-10 py-3.5 rounded-2xl border text-center font-bold tracking-widest text-sm focus:outline-none transition-all ${
                     passError
                       ? 'border-rose-400 bg-rose-50 text-rose-800 ring-2 ring-rose-200'
                       : 'border-slate-200 bg-slate-50/80 text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-400 focus:border-blue-500'
                   }`}
                   autoFocus
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPasscode((v) => !v)}
+                  aria-label={showPasscode ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm p-1 rounded-lg transition-colors"
+                >
+                  {showPasscode ? '🙈' : '👁️'}
+                </button>
               </div>
               {passError && (
                 <p className="text-xs font-bold text-rose-500 mt-1.5 animate-fade-in">
-                  ❌ รหัสผ่านไม่ถูกต้อง (รหัสเริ่มต้น: wu2535)
+                  ❌ รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง
                 </p>
               )}
             </div>
@@ -1238,17 +1913,19 @@ export default function TeacherAdmin() {
             </div>
           </div>
 
-          {/* Right: Action Buttons with Clear Thai Text on ALL Devices */}
-          <div className="grid grid-cols-4 sm:flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+          {/* Right: Action Buttons (Clean, Non-Redundant across all devices) */}
+          <div className="grid grid-cols-2 sm:flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
             <button
               type="button"
-              onClick={handleExportExcel}
-              disabled={isExportingExcel}
-              title="ดาวน์โหลดรายงาน Excel (.xlsx) ทันที"
-              className="px-2 sm:px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 sm:gap-1.5 active:scale-95"
+              onClick={() => {
+                sfx.click();
+                setShowTeacherGuide(true);
+              }}
+              title="เปิดคู่มือสอนใช้งานแดชบอร์ดอาจารย์"
+              className="px-2 sm:px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/90 text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 sm:gap-1.5 active:scale-95"
             >
-              <span className={isExportingExcel ? 'animate-spin' : ''}>📊</span>
-              <span className="truncate">{isExportingExcel ? 'กำลังสร้าง...' : 'โหลด Excel'}</span>
+              <span>❓</span>
+              <span className="truncate">คู่มือใช้งาน</span>
             </button>
 
             <button
@@ -1282,6 +1959,7 @@ export default function TeacherAdmin() {
               type="button"
               onClick={() => {
                 sfx.click();
+                recordActivity('🚪 ออกจากระบบ', 'ออกจากหน้าแดชบอร์ดอาจารย์');
                 admin.logoutTeacher();
                 setPasscode('');
               }}
@@ -1294,14 +1972,14 @@ export default function TeacherAdmin() {
           </div>
         </div>
 
-        {/* 5-Tab Navigation Bar: Fits 100% on Phone, iPad & PC without horizontal scrolling */}
+        {/* 5-Tab Navigation Bar: Each tab has ONE clear job */}
         <div className="max-w-5xl mx-auto px-2.5 sm:px-6 pb-2">
           <div className="bg-slate-100/90 p-1 rounded-2xl grid grid-cols-5 gap-1">
             {[
               { id: 'hub', label: 'หน้าหลัก', shortLabel: 'หน้าหลัก', icon: '📊' },
-              { id: 'analytics', label: 'รายชื่อนักเรียน', shortLabel: 'นักเรียน', icon: '👥', count: analytics.total },
-              { id: 'controls', label: 'โหมดจัดสอบ', shortLabel: 'โหมดสอบ', icon: '⚡' },
-              { id: 'item_analysis', label: 'วิเคราะห์ข้อสอบ', shortLabel: 'ข้อสอบ', icon: '🎯' },
+              { id: 'analytics', label: 'รายชื่อ & คะแนน', shortLabel: 'คะแนน', icon: '👥', count: analytics.total },
+              { id: 'manage', label: 'จัดการรายชื่อ', shortLabel: 'จัดการ', icon: '✏️' },
+              { id: 'exam', label: 'จัดสอบ & ข้อสอบ', shortLabel: 'จัดสอบ', icon: '🎯' },
               { id: 'sheets', label: 'คลาวด์ & ส่งออก', shortLabel: 'ส่งออก', icon: '☁️' },
             ].map((tab) => {
               const isActive = activeTab === tab.id;
@@ -1371,12 +2049,26 @@ export default function TeacherAdmin() {
             </button>
           </div>
         )}
+
+        {/* Global Cloud Fetch Error Banner (Visible across all tabs) */}
+        {fetchError && (
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 shadow-sm animate-fade-in">
+            <span className="font-medium">⚠️ {fetchError}</span>
+            <button
+              type="button"
+              onClick={handleRefreshData}
+              className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 font-bold text-amber-900 transition-colors"
+            >
+              ลองใหม่
+            </button>
+          </div>
+        )}
         {/* =================================================================== */}
         {/* TAB 0: Modern Mobile / Tablet / PC Dashboard                        */}
         {/* =================================================================== */}
         {activeTab === 'hub' && (
           <div className="space-y-4 sm:space-y-5 animate-fade-in">
-            {/* 1. HERO STATUS BANNER */}
+            {/* 1. HERO STATUS BANNER (บนสุดของหน้าหลัก) */}
             <div className="bg-gradient-to-br from-[#0284C7] to-[#0369A1] rounded-3xl p-5 sm:p-6 text-white shadow-sm border border-sky-400/30 space-y-3.5">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1414,7 +2106,10 @@ export default function TeacherAdmin() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('controls')}
+                  onClick={() => {
+                    setActiveTab('exam');
+                    setExamSubTab('controls');
+                  }}
                   className="px-3.5 py-1.5 rounded-xl bg-white text-blue-700 hover:bg-blue-50 font-display font-extrabold text-xs shadow-sm active:scale-95 transition-all flex items-center gap-1.5"
                 >
                   <span>⚡ ตั้งค่าโหมดสอบ</span>
@@ -1423,7 +2118,276 @@ export default function TeacherAdmin() {
               </div>
             </div>
 
-            {/* 2. SERVICES ACTION GRID (โหมดการใช้งานจริง: สาธารณะ + 4 โหมดห้องเรียน) */}
+            {/* 2. ANALYTICS OVERVIEW + DONUT CHART */}
+            {(() => {
+              const totalCount = students.length;
+              const certN = students.filter((s) => !!s.certificateNo).length;
+              const postNoCertN = students.filter((s) => !s.certificateNo && s.postTestScore !== undefined).length;
+              const preOnlyN = students.filter((s) => !s.certificateNo && s.postTestScore === undefined && s.preTestScore !== undefined).length;
+              const notStartedN = Math.max(0, totalCount - certN - postNoCertN - preOnlyN);
+
+              const slices = [
+                { label: 'ได้เกียรติบัตรแล้ว', count: certN, color: '#10B981', dot: 'bg-emerald-500' },
+                { label: 'ทำ Post-test แล้ว', count: postNoCertN, color: '#0284C7', dot: 'bg-sky-600' },
+                { label: 'ทำ Pre-test (กำลังเรียน)', count: preOnlyN, color: '#F59E0B', dot: 'bg-amber-500' },
+                { label: 'ยังไม่เริ่มทำแบบทดสอบ', count: notStartedN, color: '#CBD5E1', dot: 'bg-slate-300' },
+              ];
+
+              const r = 38;
+              const circ = 2 * Math.PI * r;
+              let acc = 0;
+
+              return (
+                <div className="bg-white rounded-3xl p-4 sm:p-6 shadow-sm border border-slate-200/80 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="font-display font-extrabold text-slate-900 text-sm sm:text-base flex items-center gap-1.5">
+                        <span>📊</span> ผลสัมฤทธิ์ภาพรวม (Overview)
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        ทำครบทั้งก่อนและหลังเรียน N = <b>{analytics.pairedCount}</b> คน (จากทั้งหมด {totalCount} คน)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyResearchSummary}
+                      className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] sm:text-xs font-bold transition-colors"
+                    >
+                      {copyResearchSuccess ? '✓ คัดลอกแล้ว' : '📋 คัดลอกสรุปบทที่ 4'}
+                    </button>
+                  </div>
+
+                  {/* Donut Chart + Legend + 3 Score Cards */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                    {/* Left: SVG Donut Chart & Legend */}
+                    <div className="md:col-span-6 p-3.5 rounded-2xl bg-slate-50/80 border border-slate-100 flex flex-col sm:flex-row items-center gap-4">
+                      <div className="relative w-32 h-32 flex-shrink-0">
+                        <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+                          <circle cx="50" cy="50" r={r} fill="none" stroke="#E2E8F0" strokeWidth="14" />
+                          {totalCount > 0 &&
+                            slices.map((sl) => {
+                              if (sl.count <= 0) return null;
+                              const len = (sl.count / totalCount) * circ;
+                              const offset = acc;
+                              acc += len;
+                              return (
+                                <circle
+                                  key={sl.label}
+                                  cx="50"
+                                  cy="50"
+                                  r={r}
+                                  fill="none"
+                                  stroke={sl.color}
+                                  strokeWidth="14"
+                                  strokeDasharray={`${len} ${circ}`}
+                                  strokeDashoffset={-offset}
+                                />
+                              );
+                            })}
+                        </svg>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                          <span className="text-lg font-display font-black text-slate-900 leading-none">
+                            {totalCount}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-400 mt-0.5">คนทั้งหมด</span>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 w-full space-y-1.5 text-[11px]">
+                        <p className="font-extrabold text-slate-700 text-xs mb-1">สัดส่วนความก้าวหน้าผู้เรียน</p>
+                        {slices.map((sl) => {
+                          const pct = totalCount > 0 ? Math.round((sl.count / totalCount) * 100) : 0;
+                          return (
+                            <div key={sl.label} className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${sl.dot}`} />
+                                <span className="text-slate-600 truncate">{sl.label}</span>
+                              </div>
+                              <span className="font-mono font-bold text-slate-800 flex-shrink-0">
+                                {sl.count} <span className="text-slate-400 font-normal">({pct}%)</span>
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Right: 3 Score Cards */}
+                    <div className="md:col-span-6 grid grid-cols-3 gap-2 text-center">
+                      <div className="p-3 rounded-2xl bg-blue-50/60 border border-blue-100/70">
+                        <p className="text-[10px] sm:text-[11px] font-bold text-slate-500">ก่อนเรียน (Pre)</p>
+                        <p className="text-xl sm:text-2xl font-display font-black text-blue-600 mt-1">
+                          {analytics.avgPre !== null ? `${analytics.avgPre}%` : '-'}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">{analytics.preDoneCount} คน</p>
+                      </div>
+
+                      <div className="p-3 rounded-2xl bg-emerald-50/60 border border-emerald-100/70">
+                        <p className="text-[10px] sm:text-[11px] font-bold text-slate-500">หลังเรียน (Post)</p>
+                        <p className="text-xl sm:text-2xl font-display font-black text-emerald-600 mt-1">
+                          {analytics.avgPost !== null ? `${analytics.avgPost}%` : '-'}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">{analytics.postDoneCount} คน</p>
+                      </div>
+
+                      <div className="p-3 rounded-2xl bg-indigo-50/60 border border-indigo-100/70">
+                        <p className="text-[10px] sm:text-[11px] font-bold text-slate-500">พัฒนาการ (Gain)</p>
+                        <p className="text-xl sm:text-2xl font-display font-black text-indigo-600 mt-1">
+                          {analytics.avgDelta !== null ? `${analytics.avgDelta > 0 ? '+' : ''}${analytics.avgDelta}%` : '-'}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">เพิ่มขึ้นเฉลี่ย</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-slate-600">
+                    <div>Hake's ⟨g⟩: <b className="text-amber-700 font-mono">{analytics.hakeGainAvg !== null ? analytics.hakeGainAvg : '-'}</b></div>
+                    <div>Cohen's d: <b className="text-purple-700 font-mono">{analytics.cohensD !== null ? analytics.cohensD : '-'}</b></div>
+                    <div>ทักษะปฏิเสธ: <b className="text-slate-800 font-mono">{analytics.postSkillStats.mean || '-'}/100</b></div>
+                    <div>ประเมินบอท: <b className="text-amber-600 font-mono">⭐ {analytics.evalStats.mean || '-'}/5.0</b></div>
+                  </div>
+
+                  {/* School / Institution & Grade Level Summary */}
+                  {(() => {
+                    const schoolMap = new Map<string, number>();
+                    const gradeMap = new Map<string, number>();
+                    students.forEach((s) => {
+                      const sch = (s.school || '').trim() || 'ไม่ระบุสถาบัน';
+                      schoolMap.set(sch, (schoolMap.get(sch) || 0) + 1);
+                      const gr = (s.grade || '').trim() || 'ไม่ระบุชั้น';
+                      gradeMap.set(gr, (gradeMap.get(gr) || 0) + 1);
+                    });
+                    const topSchools = Array.from(schoolMap.entries()).sort((a, b) => b[1] - a[1]);
+                    const topGrades = Array.from(gradeMap.entries()).sort((a, b) => b[1] - a[1]);
+                    const distinctSchoolCount = Array.from(schoolMap.keys()).filter((k) => k !== 'ไม่ระบุสถาบัน').length;
+
+                    return (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                        {/* Left: Schools / Institutions */}
+                        <div className="p-3.5 rounded-2xl bg-sky-50/50 border border-sky-100 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-extrabold text-slate-800 text-xs flex items-center gap-1.5">
+                              <span>🏫</span> สถาบัน / โรงเรียนที่เข้าร่วม
+                            </p>
+                            <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-extrabold">
+                              รวม {distinctSchoolCount || topSchools.length} แห่ง
+                            </span>
+                          </div>
+
+                          {topSchools.length === 0 ? (
+                            <p className="text-[11px] text-slate-400">ยังไม่มีข้อมูลสถาบัน</p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {topSchools.slice(0, 5).map(([sch, cnt], idx) => {
+                                const pct = totalCount > 0 ? Math.round((cnt / totalCount) * 100) : 0;
+                                return (
+                                  <button
+                                    key={sch}
+                                    type="button"
+                                    onClick={() => {
+                                      if (sch !== 'ไม่ระบุสถาบัน') {
+                                        sfx.click();
+                                        setSelectedSchool(sch);
+                                        setActiveTab('analytics');
+                                      }
+                                    }}
+                                    className="w-full text-left group"
+                                    title={sch !== 'ไม่ระบุสถาบัน' ? `คลิกเพื่อดูรายชื่อจาก ${sch}` : undefined}
+                                  >
+                                    <div className="flex items-center justify-between text-[11px] mb-0.5">
+                                      <span className="font-semibold text-slate-700 group-hover:text-blue-700 truncate pr-2">
+                                        {idx + 1}. {sch}
+                                      </span>
+                                      <span className="font-mono font-bold text-slate-800 flex-shrink-0">
+                                        {cnt} คน <span className="text-slate-400 font-normal">({pct}%)</span>
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-1.5 rounded-full bg-sky-100 overflow-hidden">
+                                      <div
+                                        className="h-full rounded-full bg-sky-500 transition-all"
+                                        style={{ width: `${Math.max(4, pct)}%` }}
+                                      />
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                              {topSchools.length > 5 && (
+                                <p className="text-[10px] text-slate-400 pt-0.5">
+                                  และสถาบันอื่นๆ อีก {topSchools.length - 5} แห่ง
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Right: Grade Levels Horizontal Bar Chart */}
+                        <div className="p-3.5 rounded-2xl bg-indigo-50/40 border border-indigo-100 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-extrabold text-slate-800 text-xs flex items-center gap-1.5">
+                              <span>🎓</span> สัดส่วนตามระดับชั้น
+                            </p>
+                            <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-extrabold">
+                              {topGrades.length} ระดับชั้น
+                            </span>
+                          </div>
+
+                          {topGrades.length === 0 ? (
+                            <p className="text-[11px] text-slate-400">ยังไม่มีข้อมูลระดับชั้น</p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {topGrades.map(([gr, cnt], idx) => {
+                                const pct = totalCount > 0 ? Math.round((cnt / totalCount) * 100) : 0;
+                                const barColors = [
+                                  'bg-indigo-500',
+                                  'bg-violet-500',
+                                  'bg-blue-500',
+                                  'bg-teal-500',
+                                  'bg-amber-500',
+                                  'bg-slate-400',
+                                ];
+                                const barCls = barColors[idx % barColors.length];
+                                return (
+                                  <button
+                                    key={gr}
+                                    type="button"
+                                    onClick={() => {
+                                      if (gr !== 'ไม่ระบุชั้น') {
+                                        sfx.click();
+                                        setSelectedGrade(gr.startsWith('ปวช.') ? 'ปวช.' : gr);
+                                        setActiveTab('analytics');
+                                      }
+                                    }}
+                                    className="w-full text-left group"
+                                    title={gr !== 'ไม่ระบุชั้น' ? `คลิกเพื่อดูรายชื่อชั้น ${gr}` : undefined}
+                                  >
+                                    <div className="flex items-center justify-between text-[11px] mb-0.5">
+                                      <span className="font-bold text-slate-700 group-hover:text-indigo-700 truncate pr-2">
+                                        {gr}
+                                      </span>
+                                      <span className="font-mono font-bold text-slate-800 flex-shrink-0">
+                                        {cnt} คน <span className="text-slate-400 font-normal">({pct}%)</span>
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-2 rounded-full bg-indigo-100/80 overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-full transition-all ${barCls}`}
+                                        style={{ width: `${Math.max(4, pct)}%` }}
+                                      />
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              );
+            })()}
+
+            {/* 3. SERVICES ACTION GRID (โหมดการใช้งานจริง: สาธารณะ + 4 โหมดห้องเรียน) */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between px-1">
                 <h3 className="text-xs font-extrabold text-slate-700">
@@ -1538,66 +2502,6 @@ export default function TeacherAdmin() {
               </div>
             </div>
 
-            {/* 3. ANALYTICS & 3 PILLARS SUMMARY */}
-            <div className="bg-white rounded-3xl p-4 sm:p-6 shadow-sm border border-slate-200/80 space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div>
-                  <h3 className="font-display font-extrabold text-slate-900 text-xs sm:text-sm flex items-center gap-1.5">
-                    <span>📊</span> ผลสัมฤทธิ์ภาพรวม (Overview)
-                  </h3>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    ทำครบทั้งก่อนและหลังเรียน N = <b>{analytics.pairedCount}</b> คน (จาก {analytics.total} คน)
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCopyResearchSummary}
-                  className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] sm:text-xs font-bold transition-colors"
-                >
-                  {copyResearchSuccess ? '✓ คัดลอกแล้ว' : '📋 คัดลอกสรุปบทที่ 4'}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 text-center py-1">
-                <div className="p-2.5 rounded-2xl bg-blue-50/50">
-                  <p className="text-[10px] sm:text-[11px] font-bold text-slate-500">ก่อนเรียน (Pre)</p>
-                  <p className="text-xl sm:text-3xl font-display font-black text-blue-600 mt-0.5">
-                    {analytics.avgPre !== null ? `${analytics.avgPre}%` : '-'}
-                  </p>
-                  <p className="text-[10px] text-slate-400">
-                    {analytics.preDoneCount} คน
-                  </p>
-                </div>
-
-                <div className="p-2.5 rounded-2xl bg-emerald-50/50">
-                  <p className="text-[10px] sm:text-[11px] font-bold text-slate-500">หลังเรียน (Post)</p>
-                  <p className="text-xl sm:text-3xl font-display font-black text-emerald-600 mt-0.5">
-                    {analytics.avgPost !== null ? `${analytics.avgPost}%` : '-'}
-                  </p>
-                  <p className="text-[10px] text-slate-400">
-                    {analytics.postDoneCount} คน
-                  </p>
-                </div>
-
-                <div className="p-2.5 rounded-2xl bg-indigo-50/50">
-                  <p className="text-[10px] sm:text-[11px] font-bold text-slate-500">พัฒนาการ (Gain)</p>
-                  <p className="text-xl sm:text-3xl font-display font-black text-indigo-600 mt-0.5">
-                    {analytics.avgDelta !== null ? `${analytics.avgDelta > 0 ? '+' : ''}${analytics.avgDelta}%` : '-'}
-                  </p>
-                  <p className="text-[10px] text-slate-400">
-                    เพิ่มขึ้นเฉลี่ย
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-slate-600">
-                <div>Hake's ⟨g⟩: <b className="text-amber-700 font-mono">{analytics.hakeGainAvg !== null ? analytics.hakeGainAvg : '-'}</b></div>
-                <div>Cohen's d: <b className="text-purple-700 font-mono">{analytics.cohensD !== null ? analytics.cohensD : '-'}</b></div>
-                <div>ทักษะปฏิเสธ: <b className="text-slate-800 font-mono">{analytics.postSkillStats.mean || '-'}/100</b></div>
-                <div>ประเมินบอท: <b className="text-amber-600 font-mono">⭐ {analytics.evalStats.mean || '-'}/5.0</b></div>
-              </div>
-            </div>
-
             {/* 4. FAST EXPORT TOOLS (Balanced 2x2 on Phone, 4 cols on iPad/PC) */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between px-1">
@@ -1687,38 +2591,60 @@ export default function TeacherAdmin() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {students.slice(0, 6).map((s, idx) => (
-                  <div
-                    key={s.userIdHash || idx}
-                    onClick={() => setSelectedStudent(s)}
-                    className="p-3 rounded-2xl border border-slate-100 bg-slate-50/40 hover:border-blue-200 hover:bg-blue-50/30 transition-all flex items-center justify-between gap-2.5 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-10 h-10 rounded-xl bg-blue-100/80 text-blue-700 font-display font-black flex items-center justify-center text-xs flex-shrink-0">
-                        {s.nickname ? s.nickname.slice(0, 1) : idx + 1}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="font-bold text-slate-900 text-xs truncate">
-                          {s.realName} {s.nickname && s.nickname !== s.realName && `(${s.nickname})`}
-                        </p>
-                        <p className="text-[10px] text-slate-500 truncate mt-0.5">
-                          ID: <b className="text-slate-700">{s.idCode || '-'}</b> · {s.grade}
-                        </p>
+              {isLoading && students.length === 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {[1, 2, 3, 4].map((n) => (
+                    <div key={n} className="p-3 rounded-2xl border border-slate-100 bg-slate-50/70 animate-pulse flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-slate-200 flex-shrink-0" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-3 bg-slate-200 rounded w-1/2" />
+                        <div className="h-2.5 bg-slate-200/70 rounded w-1/3" />
                       </div>
                     </div>
+                  ))}
+                </div>
+              ) : students.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-slate-50 border border-slate-100 text-center space-y-1.5">
+                  <p className="text-2xl">📝</p>
+                  <p className="font-bold text-slate-700 text-xs sm:text-sm">ยังไม่มีข้อมูลผู้เรียนในระบบ</p>
+                  <p className="text-[11px] text-slate-500">
+                    เมื่อนักเรียนเริ่มทำแบบทดสอบก่อนเรียนหรือเข้าเล่นเกม รายชื่อจะปรากฏที่นี่อัตโนมัติ
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {students.slice(0, 6).map((s, idx) => (
+                    <div
+                      key={s.userIdHash || idx}
+                      onClick={() => setSelectedStudent(s)}
+                      className="p-3 rounded-2xl border border-slate-100 bg-slate-50/40 hover:border-blue-200 hover:bg-blue-50/30 transition-all flex items-center justify-between gap-2.5 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-blue-100/80 text-blue-700 font-display font-black flex items-center justify-center text-xs flex-shrink-0">
+                          {s.nickname ? s.nickname.slice(0, 1) : idx + 1}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 text-xs truncate">
+                            {s.realName} {s.nickname && s.nickname !== s.realName && `(${s.nickname})`}
+                          </p>
+                          <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                            ID: <b className="text-slate-700">{s.idCode || '-'}</b> · {s.grade}
+                          </p>
+                        </div>
+                      </div>
 
-                    <div className="flex items-center gap-1 flex-shrink-0 text-right">
-                      <span className="px-2 py-1 rounded-lg bg-blue-50 border border-blue-100 text-blue-800 text-[10px] font-bold">
-                        Pre {s.preTestScore !== undefined ? `${s.preTestScore}%` : '-'}
-                      </span>
-                      <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-100 text-emerald-800 text-[10px] font-bold">
-                        Post {s.postTestScore !== undefined ? `${s.postTestScore}%` : '-'}
-                      </span>
+                      <div className="flex items-center gap-1 flex-shrink-0 text-right">
+                        <span className="px-2 py-1 rounded-lg bg-blue-50 border border-blue-100 text-blue-800 text-[10px] font-bold">
+                          Pre {s.preTestScore !== undefined ? `${s.preTestScore}%` : '-'}
+                        </span>
+                        <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-100 text-emerald-800 text-[10px] font-bold">
+                          Post {s.postTestScore !== undefined ? `${s.postTestScore}%` : '-'}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1728,304 +2654,303 @@ export default function TeacherAdmin() {
         {/* =================================================================== */}
         {activeTab === 'analytics' && (
           <div className="space-y-4 animate-fade-in">
-            {/* 1. COMPACT STUDENT TOOLBAR (ค้นหา & กรองด่วน สะอาดตา ไม่รกหน้าจอ) */}
-            <div className="bg-white rounded-3xl p-3.5 sm:p-4 shadow-sm border border-slate-100 space-y-3">
-              {/* Row 1: Search + School + Quick Action Buttons */}
-              <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
-                {/* Search Input */}
-                <div className="relative flex-1">
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="🔍 ค้นหาชื่อจริง, ชื่อเล่น, รหัส ID..."
-                    className="w-full pl-3.5 pr-8 py-2.5 text-xs rounded-2xl border border-slate-200 bg-slate-50/80 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:bg-white transition-all shadow-inner"
-                  />
-                  {searchQuery && (
-                    <button
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 text-xs"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
+            {/* 1. COMPACT STUDENT TOOLBAR (ย่อเหลือ 2 แถวหลัก + แผงตัวกรองพับเก็บได้) */}
+            {(() => {
+              const activeFilterCount =
+                (selectedSchool !== 'all' ? 1 : 0) +
+                (selectedPeriod !== 'all' ? 1 : 0) +
+                (selectedGrade !== 'all' ? 1 : 0) +
+                (statusFilter !== 'all' ? 1 : 0);
+              const prePostCount = students.filter((s) => s.preTestScore !== undefined && s.postTestScore !== undefined).length;
+              const preOnlyCount = students.filter((s) => s.preTestScore !== undefined && s.postTestScore === undefined).length;
+              const certCount = students.filter((s) => !!s.certificateNo).length;
+              const heroDoneCount = students.filter((s) => (s.heroStagesCount !== undefined ? s.heroStagesCount >= 8 : s.stagesCompletedCount >= 8)).length;
 
-                {/* School Selector (if multiple) */}
-                {availableSchools.length > 1 && (
-                  <div className="sm:w-56">
-                    <select
-                      value={selectedSchool}
-                      onChange={(e) => setSelectedSchool(e.target.value)}
-                      className="w-full px-3 py-2.5 text-xs font-semibold rounded-2xl border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400 cursor-pointer"
-                    >
-                      <option value="all">🏫 ทุกโรงเรียน ({availableSchools.length} แห่ง)</option>
-                      {availableSchools.map((sch) => (
-                        <option key={sch} value={sch}>
-                          🏫 {sch}
-                        </option>
-                      ))}
-                    </select>
+              return (
+                <div className="bg-white rounded-3xl p-3.5 sm:p-4 shadow-sm border border-slate-100 space-y-2.5">
+                  {/* Row 1: Search + Filter Drawer Toggle + Sort Dropdown */}
+                  <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="🔍 ค้นหาชื่อจริง, ชื่อเล่น, รหัส ID..."
+                        className="w-full pl-3.5 pr-8 py-2 text-xs rounded-2xl border border-slate-200 bg-slate-50/80 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:bg-white transition-all shadow-inner"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 text-xs"
+                          aria-label="ล้างคำค้นหา"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.click();
+                          setShowAdvancedFilter(!showAdvancedFilter);
+                        }}
+                        className={`px-3 py-2 rounded-2xl border text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                          showAdvancedFilter || activeFilterCount > 0
+                            ? 'bg-blue-50 text-blue-700 border-blue-300 ring-1 ring-blue-200'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span>🎛️</span>
+                        <span>ตัวกรอง</span>
+                        {activeFilterCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-600 text-white leading-none">
+                            {activeFilterCount}
+                          </span>
+                        )}
+                        <span className="text-[10px] opacity-60">{showAdvancedFilter ? '▲' : '▼'}</span>
+                      </button>
+
+                      <select
+                        value={sortBy}
+                        onChange={(e) => {
+                          sfx.click();
+                          setSortBy(e.target.value as any);
+                        }}
+                        aria-label="จัดอันดับรายชื่อ"
+                        className="px-3 py-2 text-xs font-bold rounded-2xl border border-amber-200 bg-amber-50/70 text-amber-900 focus:outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
+                      >
+                        <option value="recent">🕒 เรียง: ล่าสุด</option>
+                        <option value="post_desc">🏆 เรียง: Post-test สูงสุด</option>
+                        <option value="xp_desc">⭐ เรียง: XP สูงสุด</option>
+                        <option value="gain_desc">📈 เรียง: พัฒนาการสูงสุด</option>
+                        <option value="name_asc">🔤 เรียง: ชื่อ ก–ฮ</option>
+                      </select>
+                    </div>
                   </div>
-                )}
 
-                {/* Quick Action Buttons */}
-                <div className="flex items-center gap-1.5 self-end sm:self-auto flex-shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowAdvancedFilter(!showAdvancedFilter)}
-                    className={`px-3 py-2 rounded-2xl border text-xs font-bold transition-all flex items-center gap-1.5 ${
-                      showAdvancedFilter || selectedGrade !== 'all' || selectedPeriod !== 'all'
-                        ? 'bg-blue-50 text-blue-700 border-blue-300 ring-1 ring-blue-200'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                    }`}
-                    title="ตัวกรองเพิ่มเติม (ระดับชั้น, ช่วงเวลา)"
-                  >
-                    <span>⚙️</span>
-                    <span>{showAdvancedFilter ? 'ซ่อนตัวกรอง' : 'ตัวกรอง'}</span>
-                  </button>
+                  {/* Collapsible Filter Drawer: School, Time Period, Status, Grade */}
+                  {showAdvancedFilter && (
+                    <div className="p-3 bg-slate-50/90 rounded-2xl border border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-2 animate-fade-in">
+                      <select
+                        value={selectedSchool}
+                        onChange={(e) => setSelectedSchool(e.target.value)}
+                        aria-label="กรองตามโรงเรียน"
+                        className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400 cursor-pointer"
+                      >
+                        <option value="all">🏫 ทุกโรงเรียน ({availableSchools.length} แห่ง)</option>
+                        {availableSchools.map((sch) => (
+                          <option key={sch} value={sch}>
+                            🏫 {sch}
+                          </option>
+                        ))}
+                      </select>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sfx.click();
-                      handleRefreshData();
-                    }}
-                    disabled={isLoading}
-                    className="px-3 py-2 rounded-2xl bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold hover:bg-blue-100 flex items-center gap-1.5 transition-all shadow-sm"
-                    title="ดึงข้อมูลสดจากฐานข้อมูลคลาวด์ Supabase"
-                  >
-                    <span className={isLoading ? 'animate-spin' : ''}>🔄</span>
-                    <span>{isLoading ? 'กำลังดึง...' : 'ดึงสด'}</span>
-                  </button>
-                </div>
-              </div>
+                      <select
+                        value={selectedPeriod}
+                        onChange={(e) => setSelectedPeriod(e.target.value)}
+                        aria-label="กรองตามช่วงเวลาสอบ"
+                        className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400 cursor-pointer"
+                      >
+                        <option value="all">🕒 ทุกช่วงเวลา</option>
+                        <option value="today_morning">☀️ วันนี้ — รอบเช้า (ก่อน 12:00)</option>
+                        <option value="today_afternoon">🌤️ วันนี้ — รอบบ่าย (12:00 เป็นต้นไป)</option>
+                        <option value="today">📅 วันนี้ (ทั้งวัน)</option>
+                        <option value="7days">📅 7 วันล่าสุด</option>
+                        <option value="30days">📅 30 วันล่าสุด</option>
+                        <option value="custom">⚙️ กำหนดวันและเวลาเอง</option>
+                      </select>
 
-              {/* Advanced Filter Drawer (Only when showAdvancedFilter is true) */}
-              {showAdvancedFilter && (
-                <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 flex flex-wrap items-center gap-2 text-xs animate-fade-in">
-                  <span className="text-[11px] font-bold text-slate-500 mr-1">ตัวกรองละเอียด:</span>
-                  {/* Grade Dropdown */}
-                  <select
-                    value={selectedGrade}
-                    onChange={(e) => setSelectedGrade(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800"
-                  >
-                    <option value="all">🎓 ทุกระดับชั้น</option>
-                    <option value="ป.4">ป.4</option>
-                    <option value="ป.5">ป.5</option>
-                    <option value="ป.6">ป.6</option>
-                    <option value="ม.1">ม.1</option>
-                    <option value="ม.2">ม.2</option>
-                    <option value="ม.3">ม.3</option>
-                    <option value="ม.4">ม.4</option>
-                    <option value="ม.5">ม.5</option>
-                    <option value="ม.6">ม.6</option>
-                    <option value="ปวช.">ปวช.</option>
-                    <option value="อื่นๆ">อื่นๆ</option>
-                  </select>
+                      <select
+                        value={statusFilter}
+                        onChange={(e) => {
+                          sfx.click();
+                          setStatusFilter(e.target.value as any);
+                        }}
+                        aria-label="กรองตามสถานะการเรียน"
+                        className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400 cursor-pointer"
+                      >
+                        <option value="all">👥 สถานะ: ทั้งหมด ({students.length})</option>
+                        <option value="both">✨ ทำครบ Pre & Post ({prePostCount})</option>
+                        <option value="pre_only">⏳ ค้าง Post-test ({preOnlyCount})</option>
+                        <option value="certified">🏆 ได้เกียรติบัตร ({certCount})</option>
+                        <option value="hero_done">🕹️ จบด่าน 1-8 ({heroDoneCount})</option>
+                      </select>
 
-                  {/* Period Dropdown */}
-                  <select
-                    value={selectedPeriod}
-                    onChange={(e) => setSelectedPeriod(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800"
-                  >
-                    <option value="all">📅 ตลอดเวลาทั้งหมด</option>
-                    <option value="today">📅 วันนี้</option>
-                    <option value="7days">📅 7 วันล่าสุด</option>
-                    <option value="30days">📅 30 วันล่าสุด</option>
-                    <option value="custom">📅 กำหนดช่วงวันที่เอง</option>
-                  </select>
-
-                  {selectedPeriod === 'custom' && (
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="date"
-                        value={customStartDate}
-                        onChange={(e) => setCustomStartDate(e.target.value)}
-                        className="px-2 py-1 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs"
-                      />
-                      <span className="text-slate-400">-</span>
-                      <input
-                        type="date"
-                        value={customEndDate}
-                        onChange={(e) => setCustomEndDate(e.target.value)}
-                        className="px-2 py-1 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs"
-                      />
+                      <select
+                        value={selectedGrade}
+                        onChange={(e) => setSelectedGrade(e.target.value)}
+                        aria-label="กรองตามระดับชั้น"
+                        className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400 cursor-pointer"
+                      >
+                        <option value="all">🎓 ทุกระดับชั้น</option>
+                        <option value="ป.4">🎓 ป.4</option>
+                        <option value="ป.5">🎓 ป.5</option>
+                        <option value="ป.6">🎓 ป.6</option>
+                        <option value="ม.1">🎓 ม.1</option>
+                        <option value="ม.2">🎓 ม.2</option>
+                        <option value="ม.3">🎓 ม.3</option>
+                        <option value="ม.4">🎓 ม.4</option>
+                        <option value="ม.5">🎓 ม.5</option>
+                        <option value="ม.6">🎓 ม.6</option>
+                        <option value="ปวช.">🎓 ปวช.</option>
+                        <option value="อื่นๆ">🎓 อื่นๆ</option>
+                      </select>
                     </div>
                   )}
 
-                  {(selectedGrade !== 'all' || selectedPeriod !== 'all' || customStartDate || customEndDate) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedGrade('all');
-                        setSelectedPeriod('all');
-                        setCustomStartDate('');
-                        setCustomEndDate('');
-                      }}
-                      className="text-[11px] text-blue-600 hover:underline font-bold ml-auto"
-                    >
-                      ล้างตัวกรอง
-                    </button>
+                  {/* Custom Date + Time Range Picker (Shown when 'custom' is selected) */}
+                  {selectedPeriod === 'custom' && (
+                    <div className="p-3 bg-blue-50/50 rounded-2xl border border-blue-200/70 space-y-2 text-xs animate-fade-in">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-blue-800">
+                          🕒 กำหนดช่วงวัน-เวลาสอบ (แยกตามคาบ/รอบสอบ)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPeriod('all');
+                            setCustomStartDate('');
+                            setCustomEndDate('');
+                            setCustomStartTime('00:00');
+                            setCustomEndTime('23:59');
+                          }}
+                          className="text-[11px] font-bold text-blue-600 hover:underline"
+                        >
+                          ล้างช่วงเวลา
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="flex items-center gap-1.5 bg-white p-1.5 rounded-xl border border-slate-200">
+                          <span className="text-[10px] font-bold text-slate-500 px-1.5">เริ่ม:</span>
+                          <input
+                            type="date"
+                            value={customStartDate}
+                            onChange={(e) => setCustomStartDate(e.target.value)}
+                            className="flex-1 min-w-0 text-xs text-slate-700 focus:outline-none"
+                          />
+                          <input
+                            type="time"
+                            value={customStartTime}
+                            onChange={(e) => setCustomStartTime(e.target.value)}
+                            className="w-24 text-xs text-slate-700 border-l border-slate-200 pl-1.5 focus:outline-none"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5 bg-white p-1.5 rounded-xl border border-slate-200">
+                          <span className="text-[10px] font-bold text-slate-500 px-1.5">ถึง:</span>
+                          <input
+                            type="date"
+                            value={customEndDate}
+                            onChange={(e) => setCustomEndDate(e.target.value)}
+                            className="flex-1 min-w-0 text-xs text-slate-700 focus:outline-none"
+                          />
+                          <input
+                            type="time"
+                            value={customEndTime}
+                            onChange={(e) => setCustomEndTime(e.target.value)}
+                            className="w-24 text-xs text-slate-700 border-l border-slate-200 pl-1.5 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
                   )}
-                </div>
-              )}
 
-              {/* Row 2: Status Filter Chips (Pill Scroll) */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-0.5 text-xs scrollbar-none">
-                {[
-                  { id: 'all', label: 'ทั้งหมด', count: students.length, icon: '👥' },
-                  { id: 'both', label: 'ทำครบ Pre & Post', count: students.filter((s) => s.preTestScore !== undefined && s.postTestScore !== undefined).length, icon: '✨' },
-                  { id: 'pre_only', label: 'ค้าง Post-test', count: students.filter((s) => s.preTestScore !== undefined && s.postTestScore === undefined).length, icon: '⏳' },
-                  { id: 'certified', label: 'ได้เกียรติบัตร', count: students.filter((s) => !!s.certificateNo).length, icon: '🏆' },
-                  { id: 'hero_done', label: 'จบด่าน 1-8', count: students.filter((s) => (s.heroStagesCount !== undefined ? s.heroStagesCount >= 8 : s.stagesCompletedCount >= 8)).length, icon: '🕹️' },
-                ].map((chip) => {
-                  const isActive = statusFilter === chip.id;
-                  return (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      onClick={() => {
-                        sfx.click();
-                        setStatusFilter(chip.id as any);
-                      }}
-                      className={`px-3 py-1.5 rounded-xl font-bold text-xs whitespace-nowrap transition-all flex items-center gap-1.5 border ${
-                        isActive
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                          : 'bg-slate-50 text-slate-700 border-slate-200/80 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span>{chip.icon}</span>
-                      <span>{chip.label}</span>
-                      <span
-                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                          isActive ? 'bg-white/20 text-white' : 'bg-slate-200/70 text-slate-600'
-                        }`}
-                      >
-                        {chip.count}
+                  {/* Row 2 (Footer): Count, Clear, View Mode Switcher & Excel Export */}
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] text-slate-500 font-medium">
+                        แสดง <b className="text-blue-700 font-extrabold">{filteredStudents.length}</b> จาก {students.length} คน
                       </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Row 3: Count, View Mode Switcher (iPad/PC) and 1-Click Export Buttons */}
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-slate-500 font-medium">
-                    แสดง <b className="text-blue-700 font-extrabold">{filteredStudents.length}</b> จาก {students.length} คน
-                  </span>
-                  <div className="hidden sm:inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200/70">
+                      {(searchQuery || activeFilterCount > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setSelectedSchool('all');
+                            setSelectedPeriod('all');
+                            setSelectedGrade('all');
+                            setStatusFilter('all');
+                            setCustomStartDate('');
+                            setCustomEndDate('');
+                            setCustomStartTime('00:00');
+                            setCustomEndTime('23:59');
+                          }}
+                          className="px-2 py-1 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 border border-rose-200 text-[10px] font-bold transition-colors"
+                        >
+                          ✕ ล้างตัวกรอง
+                        </button>
+                      )}
+                      <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200/70">
+                        <button
+                          type="button"
+                          onClick={() => setStudentViewMode('cards')}
+                          className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
+                            studentViewMode === 'cards' || studentViewMode === 'auto'
+                              ? 'bg-white text-blue-600 shadow-sm'
+                              : 'text-slate-500 hover:text-slate-800'
+                          }`}
+                        >
+                          🗂️ การ์ด
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudentViewMode('table')}
+                          className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
+                            studentViewMode === 'table'
+                              ? 'bg-white text-blue-600 shadow-sm'
+                              : 'text-slate-500 hover:text-slate-800'
+                          }`}
+                        >
+                          📋 ตาราง
+                        </button>
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setStudentViewMode('cards')}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${
-                        studentViewMode === 'cards' || studentViewMode === 'auto'
-                          ? 'bg-white text-blue-600 shadow-sm'
-                          : 'text-slate-500 hover:text-slate-800'
-                      }`}
+                      onClick={handleExportExcel}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 flex items-center gap-1.5 transition-all shadow-sm"
+                      title="ดาวน์โหลดไฟล์ Excel (.xlsx) ตามรายชื่อที่กรองและเรียงอันดับไว้"
                     >
-                      🗂️ การ์ด
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStudentViewMode('table')}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${
-                        studentViewMode === 'table'
-                          ? 'bg-white text-blue-600 shadow-sm'
-                          : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                    >
-                      📋 ตาราง
+                      <span>📊</span>
+                      <span>โหลด Excel</span>
                     </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleExportExcel}
-                    className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 flex items-center gap-1 transition-all shadow-sm"
-                    title="ดาวน์โหลดไฟล์ Excel (.xlsx) ทันที"
-                  >
-                    <span>📊</span>
-                    <span>Excel (.xlsx)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCopyTableToClipboard}
-                    className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-[11px] font-bold hover:bg-slate-100 flex items-center gap-1 transition-all"
-                    title="คัดลอกตารางไปวางใน Excel"
-                  >
-                    <span>📋</span>
-                    <span>{copySuccess ? 'คัดลอกแล้ว!' : 'คัดลอก'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadBinaryCsv}
-                    className="px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-bold hover:bg-indigo-100 flex items-center gap-1 transition-all"
-                    title="ดาวน์โหลดไฟล์ CSV 1/0 สำหรับ SPSS"
-                  >
-                    <span>📥</span>
-                    <span>CSV (1/0)</span>
-                  </button>
-                </div>
-              </div>
-            </div>
+              );
+            })()}
 
-            {/* 2. COMPACT STATS PILLS + COLLAPSIBLE RESEARCH STATS */}
-            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
-              {/* 4 Quick Metric Pills */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div className="p-3 rounded-2xl bg-blue-50/70 border border-blue-100 text-center">
-                  <p className="text-[10px] font-bold text-blue-600 uppercase">Pre-test เฉลี่ย</p>
-                  <p className="text-lg font-display font-black text-blue-900 mt-0.5">
-                    {analytics.avgPre !== null ? `${analytics.avgPre}%` : '-'}
-                  </p>
-                  <p className="text-[10px] text-blue-500">{analytics.preDoneCount} คน</p>
-                </div>
-
-                <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-100 text-center">
-                  <p className="text-[10px] font-bold text-emerald-600 uppercase">Post-test เฉลี่ย</p>
-                  <p className="text-lg font-display font-black text-emerald-900 mt-0.5">
-                    {analytics.avgPost !== null ? `${analytics.avgPost}%` : '-'}
-                  </p>
-                  <p className="text-[10px] text-emerald-500">{analytics.postDoneCount} คน</p>
-                </div>
-
-                <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100 text-center">
-                  <p className="text-[10px] font-bold text-indigo-600 uppercase">พัฒนาการ (Gain)</p>
-                  <p className="text-lg font-display font-black text-indigo-900 mt-0.5">
-                    {analytics.avgDelta !== null ? `${analytics.avgDelta > 0 ? '+' : ''}${analytics.avgDelta}%` : '-'}
-                  </p>
-                  <p className="text-[10px] text-indigo-500">เฉลี่ยเพิ่มขึ้น</p>
-                </div>
-
-                <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-100 text-center">
-                  <p className="text-[10px] font-bold text-amber-600 uppercase">เกียรติบัตร</p>
-                  <p className="text-lg font-display font-black text-amber-900 mt-0.5">
-                    {analytics.certCount} <span className="text-xs font-normal text-slate-500">/{analytics.total}</span>
-                  </p>
-                  <p className="text-[10px] text-amber-600">สำเร็จการศึกษา</p>
-                </div>
-              </div>
-
-              {/* Collapsible Research Stats Toggle Button */}
-              <button
-                type="button"
-                onClick={() => setShowResearchStats(!showResearchStats)}
-                className="w-full py-2 px-3 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold border border-slate-200/70 flex items-center justify-between gap-2 transition-all"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span>📊</span>
-                  <span className="truncate">สถิติงานวิจัย (Hake's Gain / Cohen's d)</span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-bold flex-shrink-0">
-                    N={analytics.pairedCount}
+            {/* 2. COMPACT STATS STRIP + COLLAPSIBLE RESEARCH STATS */}
+            <div className="bg-white rounded-3xl px-4 py-3 shadow-sm border border-slate-100 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-slate-500">
+                    Pre เฉลี่ย: <b className="text-blue-700 font-extrabold">{analytics.avgPre !== null ? `${analytics.avgPre}%` : '-'}</b>
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-500">
+                    Post เฉลี่ย: <b className="text-emerald-700 font-extrabold">{analytics.avgPost !== null ? `${analytics.avgPost}%` : '-'}</b>
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-500">
+                    Gain: <b className="text-indigo-700 font-extrabold">{analytics.avgDelta !== null ? `${analytics.avgDelta > 0 ? '+' : ''}${analytics.avgDelta}%` : '-'}</b>
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="text-slate-500">
+                    🏆 เกียรติบัตร: <b className="text-amber-700 font-extrabold">{analytics.certCount}/{analytics.total}</b>
                   </span>
                 </div>
-                <span className="text-slate-400 font-mono text-[11px] flex-shrink-0">{showResearchStats ? '▲ ซ่อน' : '▼ ดูสถิติ'}</span>
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowResearchStats(!showResearchStats)}
+                  className="px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-bold border border-slate-200/80 flex items-center gap-1.5 transition-all"
+                >
+                  <span>📊 สถิติวิจัย (N={analytics.pairedCount})</span>
+                  <span className="text-slate-400 font-mono text-[10px]">{showResearchStats ? '▲' : '▼'}</span>
+                </button>
+              </div>
 
               {/* Research Statistics Expanded Box */}
               {showResearchStats && (
@@ -2106,19 +3031,6 @@ export default function TeacherAdmin() {
               )}
             </div>
 
-            {/* Error banner if any */}
-            {fetchError && (
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-center justify-between">
-                <span>⚠️ {fetchError}</span>
-                <button
-                  onClick={handleRefreshData}
-                  className="font-bold underline text-amber-800"
-                >
-                  ลองใหม่
-                </button>
-              </div>
-            )}
-
             {/* Empty State when no real students exist */}
             {filteredStudents.length === 0 && (
               <div className="bg-white rounded-3xl p-8 text-center border border-slate-100 shadow-sm space-y-3">
@@ -2133,12 +3045,21 @@ export default function TeacherAdmin() {
             )}
 
             {/* =============================================================== */}
-            {/* 1.2 A: CARDS VIEW (1 col on Phone, 2 cols on iPad/PC)           */}
+            {/* 1.2 A: CARDS VIEW (1 col on Phone, 2 cols on Tablet/iPad/PC) */}
             {/* =============================================================== */}
             {filteredStudents.length > 0 && studentViewMode !== 'table' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {displayedStudents.map((s, idx) => {
                   const globalIdx = pageSize === 'all' ? idx + 1 : (currentPage - 1) * pageSize + idx + 1;
+                  const isRankSort = sortBy === 'post_desc' || sortBy === 'pre_desc' || sortBy === 'gain_desc' || sortBy === 'xp_desc';
+                  const rankBadge =
+                    isRankSort && globalIdx === 1
+                      ? { text: '🥇', cls: 'bg-amber-100 text-amber-800 border-amber-300 text-base' }
+                      : isRankSort && globalIdx === 2
+                      ? { text: '🥈', cls: 'bg-slate-200 text-slate-800 border-slate-300 text-base' }
+                      : isRankSort && globalIdx === 3
+                      ? { text: '🥉', cls: 'bg-orange-100 text-orange-800 border-orange-300 text-base' }
+                      : { text: `#${globalIdx}`, cls: 'bg-blue-50 text-blue-700 border-blue-100 text-xs' };
                   return (
                   <div
                     key={s.userIdHash || idx}
@@ -2148,8 +3069,8 @@ export default function TeacherAdmin() {
                     {/* Row 1: Student avatar + name + cert */}
                     <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-700 font-display font-black flex items-center justify-center text-xs flex-shrink-0 border border-blue-100">
-                          {globalIdx}
+                        <div className={`w-10 h-10 rounded-2xl font-display font-black flex items-center justify-center flex-shrink-0 border ${rankBadge.cls}`}>
+                          {rankBadge.text}
                         </div>
                         <div className="min-w-0">
                           <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate">
@@ -2199,7 +3120,7 @@ export default function TeacherAdmin() {
                     {/* Row 3: Action Buttons */}
                     <div className="flex items-center justify-between text-xs pt-0.5">
                       <span className="text-[11px] text-slate-500 font-medium">
-                        🎮 ด่าน {s.stagesCompletedCount}/{s.totalStages || 20} · <b className="text-slate-700">{s.totalXP.toLocaleString()} XP</b>
+                        🎮 ด่าน {s.stagesCompletedCount}/{s.totalStages || 20} · <b className="text-slate-700">{(s.totalXP ?? 0).toLocaleString()} XP</b>
                       </span>
                       <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                         <button
@@ -2226,79 +3147,109 @@ export default function TeacherAdmin() {
             )}
 
             {/* =============================================================== */}
-            {/* 1.2 B: FULL TABLE VIEW (When toggled to Table mode on iPad/PC)   */}
+            {/* 1.2 B: RESPONSIVE TABLE VIEW (Phone / Tablet / iPad / PC)        */}
             {/* =============================================================== */}
             {filteredStudents.length > 0 && studentViewMode === 'table' && (
-              <div className="bg-white rounded-3xl shadow-clay border border-slate-100 overflow-hidden">
+              <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden">
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
+                  <table className="w-full text-left text-[11px] sm:text-xs border-collapse">
                     <thead>
-                      <tr className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
-                        <th className="py-3 px-3 text-center">#</th>
-                        <th className="py-3 px-3">ID Code</th>
-                        <th className="py-3 px-3">ชื่อ-นามสกุลจริง</th>
-                        <th className="py-3 px-3">ชื่อเล่น</th>
-                        <th className="py-3 px-2">ชั้น</th>
-                        <th className="py-3 px-3 text-center">Pre-test (%)</th>
-                        <th className="py-3 px-3 text-center">ทักษะก่อน (100)</th>
-                        <th className="py-3 px-3 text-center">Post-test (%)</th>
-                        <th className="py-3 px-3 text-center">ทักษะหลัง (100)</th>
-                        <th className="py-3 px-3 text-center">พัฒนาการ (Delta)</th>
-                        <th className="py-3 px-2 text-center">ด่าน</th>
-                        <th className="py-3 px-3 text-right">คะแนน XP</th>
-                        <th className="py-3 px-3 text-center">ประเมินบอท</th>
-                        <th className="py-3 px-3 text-center">เกียรติบัตร</th>
-                        <th className="py-3 px-3 text-center">จัดการ</th>
+                      <tr className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 whitespace-nowrap">
+                        <th className="py-2.5 px-2.5 sm:px-3 text-center">อันดับ</th>
+                        <th className="py-2.5 px-2.5 sm:px-3">รหัส</th>
+                        <th className="py-2.5 px-2.5 sm:px-3">ชื่อ-นามสกุล</th>
+                        <th className="hidden lg:table-cell py-2.5 px-3">ชื่อเล่น</th>
+                        <th className="hidden sm:table-cell py-2.5 px-2">ชั้น</th>
+                        <th
+                          onClick={() => setSortBy('pre_desc')}
+                          className="py-2.5 px-2 sm:px-3 text-center cursor-pointer hover:text-blue-600 select-none"
+                          title="คลิกเพื่อเรียงตามคะแนน Pre-test"
+                        >
+                          Pre {sortBy === 'pre_desc' ? '▼' : ''}
+                        </th>
+                        <th className="hidden lg:table-cell py-2.5 px-3 text-center">ทักษะก่อน</th>
+                        <th
+                          onClick={() => setSortBy((prev) => (prev === 'post_desc' ? 'post_asc' : 'post_desc'))}
+                          className="py-2.5 px-2 sm:px-3 text-center cursor-pointer hover:text-blue-600 select-none"
+                          title="คลิกเพื่อเรียงตามคะแนน Post-test"
+                        >
+                          Post {sortBy === 'post_desc' ? '▼' : sortBy === 'post_asc' ? '▲' : ''}
+                        </th>
+                        <th className="hidden lg:table-cell py-2.5 px-3 text-center">ทักษะหลัง</th>
+                        <th
+                          onClick={() => setSortBy('gain_desc')}
+                          className="py-2.5 px-2 sm:px-3 text-center cursor-pointer hover:text-blue-600 select-none"
+                          title="คลิกเพื่อเรียงตามพัฒนาการ"
+                        >
+                          Gain {sortBy === 'gain_desc' ? '▼' : ''}
+                        </th>
+                        <th className="hidden md:table-cell py-2.5 px-2 text-center">ด่าน</th>
+                        <th
+                          onClick={() => setSortBy('xp_desc')}
+                          className="hidden sm:table-cell py-2.5 px-3 text-right cursor-pointer hover:text-blue-600 select-none"
+                          title="คลิกเพื่อเรียงตามคะแนน XP"
+                        >
+                          XP {sortBy === 'xp_desc' ? '▼' : ''}
+                        </th>
+                        <th className="hidden lg:table-cell py-2.5 px-3 text-center">ประเมิน</th>
+                        <th className="hidden md:table-cell py-2.5 px-3 text-center">เกียรติบัตร</th>
+                        <th className="py-2.5 px-2.5 text-center">จัดการ</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {displayedStudents.map((s, idx) => {
                         const globalIdx = pageSize === 'all' ? idx + 1 : (currentPage - 1) * pageSize + idx + 1;
+                        const isRankSort = sortBy === 'post_desc' || sortBy === 'pre_desc' || sortBy === 'gain_desc' || sortBy === 'xp_desc';
+                        const rankLabel =
+                          isRankSort && globalIdx === 1 ? '🥇' :
+                          isRankSort && globalIdx === 2 ? '🥈' :
+                          isRankSort && globalIdx === 3 ? '🥉' :
+                          globalIdx;
                         return (
                         <tr
                           key={s.userIdHash || idx}
                           onClick={() => setSelectedStudent(s)}
                           className="hover:bg-sky-50/40 transition-colors cursor-pointer"
                         >
-                          <td className="py-3 px-3 text-center font-bold text-slate-400">
-                            {globalIdx}
+                          <td className="py-2.5 px-2.5 sm:px-3 text-center font-bold text-slate-500 whitespace-nowrap">
+                            {rankLabel}
                           </td>
-                          <td className="py-3 px-3 font-extrabold text-detective-700">
+                          <td className="py-2.5 px-2.5 sm:px-3 font-extrabold text-blue-700 whitespace-nowrap">
                             {s.idCode || '-'}
                           </td>
-                          <td className="py-3 px-3 font-semibold text-slate-800">
+                          <td className="py-2.5 px-2.5 sm:px-3 font-semibold text-slate-800 max-w-[130px] sm:max-w-[200px] truncate">
                             {s.realName || '-'}
                           </td>
-                          <td className="py-3 px-3 text-slate-600">{s.nickname || '-'}</td>
-                          <td className="py-3 px-2 font-medium text-slate-600">{s.grade || '-'}</td>
-                          <td className="py-3 px-3 text-center">
+                          <td className="hidden lg:table-cell py-2.5 px-3 text-slate-600 whitespace-nowrap">{s.nickname || '-'}</td>
+                          <td className="hidden sm:table-cell py-2.5 px-2 font-medium text-slate-600 whitespace-nowrap">{s.grade || '-'}</td>
+                          <td className="py-2.5 px-2 sm:px-3 text-center whitespace-nowrap">
                             {s.preTestScore !== undefined ? (
-                              <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 font-bold border border-sky-200">
+                              <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 font-bold border border-sky-200">
                                 {s.preTestScore}%
                               </span>
                             ) : (
                               <span className="text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="py-3 px-3 text-center font-semibold text-slate-700">
+                          <td className="hidden lg:table-cell py-2.5 px-3 text-center font-semibold text-slate-700">
                             {s.preTestSkillScore !== undefined ? s.preTestSkillScore : '-'}
                           </td>
-                          <td className="py-3 px-3 text-center">
+                          <td className="py-2.5 px-2 sm:px-3 text-center whitespace-nowrap">
                             {s.postTestScore !== undefined ? (
-                              <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-bold border border-emerald-200">
+                              <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-bold border border-emerald-200">
                                 {s.postTestScore}%
                               </span>
                             ) : (
                               <span className="text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="py-3 px-3 text-center font-semibold text-slate-700">
+                          <td className="hidden lg:table-cell py-2.5 px-3 text-center font-semibold text-slate-700">
                             {s.postTestSkillScore !== undefined ? s.postTestSkillScore : '-'}
                           </td>
-                          <td className="py-3 px-3 text-center font-extrabold">
+                          <td className="py-2.5 px-2 sm:px-3 text-center font-extrabold whitespace-nowrap">
                             {s.gainDelta !== undefined ? (
                               <span
-                                className={`px-2 py-0.5 rounded-md ${
+                                className={`px-1.5 sm:px-2 py-0.5 rounded-md ${
                                   s.gainDelta >= 0
                                     ? 'bg-emerald-100 text-emerald-700'
                                     : 'bg-rose-100 text-rose-700'
@@ -2310,16 +3261,16 @@ export default function TeacherAdmin() {
                               <span className="text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="py-3 px-2 text-center text-slate-600 font-semibold">
+                          <td className="hidden md:table-cell py-2.5 px-2 text-center text-slate-600 font-semibold whitespace-nowrap">
                             {s.stagesCompletedCount}/{s.totalStages}
                           </td>
-                          <td className="py-3 px-3 text-right font-display font-bold text-detective-800">
-                            {s.totalXP.toLocaleString()}
+                          <td className="hidden sm:table-cell py-2.5 px-3 text-right font-display font-bold text-blue-800 whitespace-nowrap">
+                            {(s.totalXP ?? 0).toLocaleString()}
                           </td>
-                          <td className="py-3 px-3 text-center font-semibold text-amber-700">
+                          <td className="hidden lg:table-cell py-2.5 px-3 text-center font-semibold text-amber-700 whitespace-nowrap">
                             {s.evalPart5Avg !== undefined ? `⭐ ${s.evalPart5Avg}` : '-'}
                           </td>
-                          <td className="py-3 px-3 text-center">
+                          <td className="hidden md:table-cell py-2.5 px-3 text-center whitespace-nowrap">
                             {s.certificateNo ? (
                               <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
                                 ✓ {s.certificateNo.slice(-4)}
@@ -2328,21 +3279,21 @@ export default function TeacherAdmin() {
                               <span className="text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="py-3 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                          <td className="py-2.5 px-2 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                             <div className="flex items-center justify-center gap-1">
                               <button
                                 type="button"
                                 onClick={(e) => handleOpenEdit(s, e)}
-                                className="px-2 py-1 rounded-lg bg-detective-50 text-detective-700 hover:bg-detective-100 border border-detective-200 text-xs font-bold transition-colors shadow-sm"
-                                title="แก้ไขข้อมูล (โรงเรียน, ชั้น, ชื่อ, รหัส)"
+                                className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 text-[11px] font-bold transition-colors"
+                                title="แก้ไขข้อมูล"
                               >
-                                ✏️ แก้ไข
+                                ✏️
                               </button>
                               <button
                                 type="button"
                                 onClick={(e) => handleDeleteStudent(s, e)}
-                                className="p-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 border border-rose-200 text-xs font-bold transition-colors"
-                                title="ลบข้อมูลทดสอบ"
+                                className="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 border border-rose-200 text-[11px] font-bold transition-colors"
+                                title="ลบข้อมูล"
                               >
                                 🗑️
                               </button>
@@ -2357,116 +3308,238 @@ export default function TeacherAdmin() {
               </div>
             )}
 
-            {/* =============================================================== */}
-            {/* PAGINATION CONTROLS (Responsive for both Mobile & Desktop)     */}
-            {/* =============================================================== */}
-            {filteredStudents.length > 0 && (
-              <div className="bg-white rounded-2xl p-3 shadow-clay border border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-                {/* Info */}
-                <div className="text-slate-600 text-xs text-center sm:text-left">
-                  แสดง{' '}
-                  <b className="text-detective-800 font-extrabold">
-                    {pageSize === 'all'
-                      ? `1 - ${filteredStudents.length}`
-                      : `${Math.min((currentPage - 1) * pageSize + 1, filteredStudents.length)} - ${Math.min(
-                          currentPage * pageSize,
-                          filteredStudents.length
-                        )}`}
-                  </b>{' '}
-                  จากทั้งหมด <b className="text-slate-900 font-extrabold">{filteredStudents.length}</b> คน
-                </div>
-
-                {/* Page Controls */}
-                {pageSize !== 'all' && totalPages > 1 && (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.click();
-                        setCurrentPage((p) => Math.max(1, p - 1));
-                      }}
-                      disabled={currentPage === 1}
-                      className="w-8 h-8 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-                    >
-                      ‹
-                    </button>
-
-                    {Array.from({ length: totalPages }, (_, i) => i + 1)
-                      .filter(
-                        (p) =>
-                          p === 1 ||
-                          p === totalPages ||
-                          (p >= currentPage - 1 && p <= currentPage + 1)
-                      )
-                      .map((p, idx, arr) => {
-                        const prev = arr[idx - 1];
-                        const showEllipsis = prev && p - prev > 1;
-                        return (
-                          <React.Fragment key={p}>
-                            {showEllipsis && <span className="px-1 text-slate-400 font-bold">...</span>}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                sfx.click();
-                                setCurrentPage(p);
-                              }}
-                              className={`w-8 h-8 rounded-xl font-bold text-xs transition-all ${
-                                currentPage === p
-                                  ? 'bg-detective-600 text-white shadow-sm'
-                                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              {p}
-                            </button>
-                          </React.Fragment>
-                        );
-                      })}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.click();
-                        setCurrentPage((p) => Math.min(totalPages, p + 1));
-                      }}
-                      disabled={currentPage === totalPages}
-                      className="w-8 h-8 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-                    >
-                      ›
-                    </button>
-                  </div>
-                )}
-
-                {/* Page Size Selector */}
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-slate-400 font-semibold">แสดงหน้าละ:</span>
-                  {[25, 50, 100, 'all'].map((sz) => (
-                    <button
-                      key={sz}
-                      type="button"
-                      onClick={() => {
-                        sfx.click();
-                        setPageSize(sz as any);
-                        setCurrentPage(1);
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
-                        pageSize === sz
-                          ? 'bg-detective-100 text-detective-800 border border-detective-300'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 border border-transparent'
-                      }`}
-                    >
-                      {sz === 'all' ? 'ทั้งหมด' : sz}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            {/* PAGINATION CONTROLS */}
+            {renderPaginationBar()}
           </div>
         )}
 
         {/* =================================================================== */}
-        {/* TAB: Item Analysis & Distractor Distribution (21 ข้อ & ตัวลวง)       */}
+        {/* TAB: Student Management (เพิ่ม / แก้ไข / ลบรายชื่อนักศึกษา แยกเฉพาะ)  */}
         {/* =================================================================== */}
-        {activeTab === 'item_analysis' && (
+        {activeTab === 'manage' && (
+          <div className="space-y-4 animate-fade-in">
+            {/* Top Bar: Search + School + Add Student */}
+            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200/80 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <h2 className="font-display font-extrabold text-slate-900 text-sm sm:text-base flex items-center gap-2">
+                    <span>✏️</span> จัดการรายชื่อนักศึกษา ({students.length} คน)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    เพิ่มรายชื่อใหม่, แก้ไขข้อมูลส่วนตัว หรือเลือกติ๊กลบหลายรายการพร้อมกัน
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.click();
+                      setImportRows([]);
+                      setImportFileName('');
+                      setImportError(null);
+                      setShowImportModal(true);
+                    }}
+                    className="px-3.5 py-2.5 rounded-2xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-xs font-bold shadow-sm active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                  >
+                    <span>📥</span>
+                    <span>นำเข้า Excel/CSV</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={openAddStudentModal}
+                    className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                  >
+                    <span>➕</span>
+                    <span>เพิ่มนักศึกษาเข้าระบบ</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="🔍 ค้นหาชื่อ, ชื่อเล่น, รหัส ID..."
+                    className="w-full pl-3.5 pr-8 py-2 text-xs rounded-2xl border border-slate-200 bg-slate-50 text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:bg-white"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 text-xs"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  value={selectedSchool}
+                  onChange={(e) => setSelectedSchool(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-semibold rounded-2xl border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400 cursor-pointer"
+                >
+                  <option value="all">🏫 ทุกโรงเรียน ({availableSchools.length} แห่ง)</option>
+                  {availableSchools.map((sch) => (
+                    <option key={sch} value={sch}>
+                      🏫 {sch}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Bulk Selection Bar */}
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pageHashes = displayedStudents.map((s) => s.userIdHash).filter(Boolean);
+                      const allSelected = pageHashes.length > 0 && pageHashes.every((h) => selectedHashes.includes(h));
+                      if (allSelected) {
+                        setSelectedHashes((prev) => prev.filter((h) => !pageHashes.includes(h)));
+                      } else {
+                        setSelectedHashes((prev) => Array.from(new Set([...prev, ...pageHashes])));
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition-colors"
+                  >
+                    {displayedStudents.length > 0 &&
+                    displayedStudents.every((s) => selectedHashes.includes(s.userIdHash))
+                      ? '☐ ยกเลิกเลือกหน้านี้'
+                      : '☑️ เลือกทั้งหมดในหน้านี้'}
+                  </button>
+                  <span className="text-[11px] text-slate-500">
+                    เลือกแล้ว <b className="text-rose-600 font-extrabold">{selectedHashes.length}</b> คน
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={selectedHashes.length === 0 || isBulkDeleting}
+                  onClick={handleBulkDelete}
+                  className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-bold transition-all shadow-sm"
+                >
+                  {isBulkDeleting ? '⏳ กำลังลบ...' : `🗑️ ลบที่เลือก (${selectedHashes.length})`}
+                </button>
+              </div>
+            </div>
+
+            {/* Clean Student List for Management */}
+            {displayedStudents.length === 0 ? (
+              <div className="bg-white rounded-3xl p-8 text-center border border-slate-100 shadow-sm space-y-2">
+                <p className="text-3xl">📝</p>
+                <p className="font-bold text-slate-800 text-sm">ไม่พบรายชื่อนักศึกษา</p>
+                <p className="text-xs text-slate-500">ลองเปลี่ยนคำค้นหา หรือกดปุ่ม "➕ เพิ่มนักศึกษาเข้าระบบ" ด้านบน</p>
+              </div>
+            ) : (
+              <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm divide-y divide-slate-100 overflow-hidden">
+                {displayedStudents.map((s, idx) => {
+                  const globalIdx = pageSize === 'all' ? idx + 1 : (currentPage - 1) * pageSize + idx + 1;
+                  const isSelected = selectedHashes.includes(s.userIdHash);
+                  return (
+                    <div
+                      key={s.userIdHash || idx}
+                      onClick={() => toggleSelectHash(s.userIdHash)}
+                      className={`px-4 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                        isSelected ? 'bg-rose-50/50' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectHash(s.userIdHash)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-4 h-4 rounded accent-rose-600 flex-shrink-0 cursor-pointer"
+                        />
+                        <span className="text-xs font-mono font-bold text-slate-400 w-7 flex-shrink-0">
+                          #{globalIdx}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 text-xs sm:text-sm truncate">
+                            {s.realName} {s.nickname && s.nickname !== s.realName && `(${s.nickname})`}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            ID: <b className="text-blue-700">{s.idCode || '-'}</b> · {s.grade} · {s.school}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={(e) => handleOpenEdit(s, e)}
+                          title="แก้ไขข้อมูล"
+                          className="px-2 sm:px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors flex items-center gap-1"
+                        >
+                          <span>✏️</span>
+                          <span className="hidden sm:inline">แก้ไข</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteStudent(s, e)}
+                          title="ลบข้อมูล"
+                          className="px-2 sm:px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/80 text-xs font-bold transition-colors flex items-center gap-1"
+                        >
+                          <span>🗑️</span>
+                          <span className="hidden sm:inline">ลบ</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* PAGINATION CONTROLS */}
+            {renderPaginationBar()}
+          </div>
+        )}
+
+        {/* =================================================================== */}
+        {/* TAB 2: Exam Controls & Item Analysis (รวมโหมดจัดสอบ + วิเคราะห์ข้อสอบ) */}
+        {/* =================================================================== */}
+        {activeTab === 'exam' && (
+          <div className="space-y-4 sm:space-y-5 animate-fade-in">
+            {/* Top 2-Option Mode Switcher */}
+            <div className="max-w-md mx-auto bg-white p-1.5 rounded-2xl border border-slate-200/80 shadow-sm grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.click();
+                  setExamSubTab('controls');
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                  examSubTab === 'controls'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <span>⚡</span>
+                <span>โหมดจัดสอบ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.click();
+                  setExamSubTab('item_analysis');
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                  examSubTab === 'item_analysis'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <span>🎯</span>
+                <span>วิเคราะห์ผลข้อสอบ</span>
+              </button>
+            </div>
+
+        {examSubTab === 'item_analysis' && (
           <div className="space-y-4 sm:space-y-5">
             {/* Sub-tabs & Export Bar for Item Analysis */}
             <div className="bg-white p-3.5 sm:p-4 rounded-3xl shadow-sm border border-slate-200/80 space-y-3">
@@ -2518,11 +3591,11 @@ export default function TeacherAdmin() {
                   </span>
                 )}
 
-                <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-end">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto">
                   <button
                     type="button"
                     onClick={handleExportExcel}
-                    className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 flex items-center gap-1 transition-all shadow-sm"
+                    className="px-2.5 py-2 sm:py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 flex items-center justify-center gap-1 transition-all shadow-sm"
                   >
                     <span>📊</span>
                     <span>Excel (.xlsx)</span>
@@ -2530,21 +3603,23 @@ export default function TeacherAdmin() {
                   <button
                     type="button"
                     onClick={handleCopyItemAnalysis}
-                    className="px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold hover:bg-sky-100 flex items-center gap-1 transition-all"
+                    className="px-2.5 py-2 sm:py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold hover:bg-sky-100 flex items-center justify-center gap-1 transition-all"
                   >
                     <span>📋</span>
                     <span>{copyItemAnalysisSuccess ? 'คัดลอกแล้ว!' : 'คัดลอกตารางรายข้อ'}</span>
                   </button>
                   <button
+                    type="button"
                     onClick={handleCopyBinaryToClipboard}
-                    className="px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-bold hover:bg-indigo-100 flex items-center gap-1 transition-all"
+                    className="px-2.5 py-2 sm:py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-bold hover:bg-indigo-100 flex items-center justify-center gap-1 transition-all"
                   >
                     <span>📋</span>
                     <span>{copyBinarySuccess ? 'คัดลอก 1/0 แล้ว!' : 'คัดลอก 1/0 (SPSS)'}</span>
                   </button>
                   <button
+                    type="button"
                     onClick={handleDownloadBinaryCsv}
-                    className="px-2.5 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold hover:bg-slate-200 flex items-center gap-1 transition-all"
+                    className="px-2.5 py-2 sm:py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold hover:bg-slate-200 flex items-center justify-center gap-1 transition-all"
                   >
                     <span>📥</span>
                     <span>CSV 1/0</span>
@@ -2557,7 +3632,7 @@ export default function TeacherAdmin() {
             {itemAnalysisSubTab === 'knowledge' && (
               <div className="space-y-4">
                 {/* Information Header Card - Light Theme */}
-                <div className="bg-white rounded-3xl p-5 shadow-clay space-y-2 border border-slate-200/80">
+                <div className="bg-white rounded-3xl p-5 shadow-sm space-y-2 border border-slate-200/80">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="text-base sm:text-lg font-display font-extrabold text-slate-900 flex items-center gap-2">
@@ -2588,13 +3663,13 @@ export default function TeacherAdmin() {
                     return (
                       <div
                         key={item.no}
-                        className="bg-white rounded-3xl p-5 shadow-clay border border-slate-100 space-y-4 transition-all hover:border-detective-200"
+                        className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-4 transition-all hover:border-blue-200"
                       >
                         {/* Top: Question No, Metrics Badges */}
                         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
                           <div className="space-y-1 max-w-2xl">
                             <div className="flex items-center gap-2">
-                              <span className="px-2.5 py-0.5 rounded-xl bg-detective-100 text-detective-800 font-extrabold text-xs">
+                              <span className="px-2.5 py-0.5 rounded-xl bg-blue-100 text-blue-800 font-extrabold text-xs">
                                 ข้อที่ {item.no} จาก {PART3_KNOWLEDGE_QUESTIONS.length}
                               </span>
                               <span className="text-[11px] text-slate-500 font-medium">
@@ -2821,7 +3896,7 @@ export default function TeacherAdmin() {
                 </div>
 
                 {/* Desktop Table View */}
-                <div className="hidden md:block bg-white rounded-3xl shadow-clay border border-slate-100 overflow-hidden">
+                <div className="hidden md:block bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs border-collapse">
                       <thead>
@@ -2887,7 +3962,7 @@ export default function TeacherAdmin() {
             {/* Sub-tab 3: Chatbot App Evaluation (7 Items) */}
             {itemAnalysisSubTab === 'app_eval' && (
               <div className="space-y-4">
-                <div className="bg-white rounded-3xl p-5 shadow-clay border border-slate-100 space-y-2">
+                <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-2">
                   <h2 className="text-base font-display font-extrabold text-slate-900 flex items-center gap-2">
                     <span>⭐</span> การประเมินความพึงพอใจต่อแอปพลิเคชันแชตบอต (ตอนที่ 5 จำนวน 7 ข้อ)
                   </h2>
@@ -2900,7 +3975,7 @@ export default function TeacherAdmin() {
                   {appEvalAnalysis.map((ev) => (
                     <div
                       key={ev.no}
-                      className="bg-white rounded-3xl p-5 shadow-clay border border-slate-100 space-y-2.5 flex flex-col justify-between"
+                      className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-2.5 flex flex-col justify-between"
                     >
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
@@ -2937,7 +4012,7 @@ export default function TeacherAdmin() {
         {/* =================================================================== */}
         {/* TAB 2: Exam & App Controls (โหมดจัดสอบ & ตั้งค่าระบบแบบ Mobile-First) */}
         {/* =================================================================== */}
-        {activeTab === 'controls' && (
+        {examSubTab === 'controls' && (
           <div className="space-y-4 animate-fade-in max-w-2xl mx-auto">
             {/* 1. STATUS HEADER CARD (บอกสถานะปัจจุบันชัดเจน ไม่ว่างเปล่า) */}
             <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -3289,6 +4364,78 @@ export default function TeacherAdmin() {
                 </div>
               )}
             </div>
+
+            {/* 5. TEACHER PASSCODE CHANGE CARD */}
+            <form
+              onSubmit={handleChangeTeacherPasscode}
+              className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div>
+                  <h3 className="font-display font-extrabold text-slate-900 text-sm flex items-center gap-1.5">
+                    <span>🔐</span> เปลี่ยนรหัสผ่านเข้าแดชบอร์ดอาจารย์
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    บันทึกลงคลาวด์ Supabase ทันที — มีผลกับทุกเครื่องที่เปิดใช้งาน
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <input
+                  type="password"
+                  value={oldPassInput}
+                  onChange={(e) => {
+                    setOldPassInput(e.target.value);
+                    setPassChangeMsg(null);
+                  }}
+                  placeholder="รหัสผ่านเดิม"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                />
+                <input
+                  type="password"
+                  value={newPassInput}
+                  onChange={(e) => {
+                    setNewPassInput(e.target.value);
+                    setPassChangeMsg(null);
+                  }}
+                  placeholder="รหัสผ่านใหม่ (4+ ตัว)"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                />
+                <input
+                  type="password"
+                  value={confirmPassInput}
+                  onChange={(e) => {
+                    setConfirmPassInput(e.target.value);
+                    setPassChangeMsg(null);
+                  }}
+                  placeholder="ยืนยันรหัสผ่านใหม่"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                />
+              </div>
+
+              {passChangeMsg && (
+                <p
+                  className={`text-xs font-bold ${
+                    passChangeMsg.type === 'ok' ? 'text-emerald-600' : 'text-rose-600'
+                  }`}
+                >
+                  {passChangeMsg.text}
+                </p>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isChangingPass}
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-all active:scale-95"
+                >
+                  {isChangingPass ? '⏳ กำลังบันทึก...' : '🔐 บันทึกรหัสผ่านใหม่'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
           </div>
         )}
 
@@ -3297,113 +4444,390 @@ export default function TeacherAdmin() {
         {/* =================================================================== */}
         {activeTab === 'sheets' && (
           <div className="space-y-4 sm:space-y-5 animate-fade-in">
-            {/* 1. COMPACT CLOUD STATUS BAR */}
-            <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center text-2xl flex-shrink-0">
-                  ☁️
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <h2 className="text-sm sm:text-base font-display font-extrabold text-slate-900">
-                      ฐานข้อมูลคลาวด์ & ส่งออกงานวิจัย
-                    </h2>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      Supabase Live
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    บันทึกอัตโนมัติระดับเสี้ยววินาที · ผู้เรียนในระบบ <b className="text-slate-800">{analytics.total} คน</b> · RLS ปลอดภัย 100%
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  sfx.click();
-                  handleRefreshData();
-                }}
-                disabled={isLoading}
-                className="px-3.5 py-2 rounded-2xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 self-stretch sm:self-center flex-shrink-0"
-              >
-                <span className={isLoading ? 'animate-spin' : ''}>🔄</span>
-                <span>{isLoading ? 'กำลังดึงข้อมูล...' : 'ดึงข้อมูลสดจากคลาวด์'}</span>
-              </button>
-            </div>
-
-            {/* 2. PRIMARY HERO CARD: 1-CLICK EXCEL (.XLSX) WORKBOOK */}
-            <div className="bg-gradient-to-br from-emerald-700 to-teal-800 rounded-3xl p-5 sm:p-6 text-white shadow-sm border border-emerald-500/30 space-y-4">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            {/* 1. PRIMARY HERO CARD: 1-CLICK EXCEL (.XLSX) WORKBOOK (บนสุด กดโหลดได้ทันที) */}
+            <div className="relative overflow-hidden bg-gradient-to-br from-emerald-500 via-teal-600 to-cyan-700 rounded-3xl p-5 sm:p-6 text-white shadow-md shadow-emerald-900/10 border border-emerald-400/30 space-y-4">
+              <div className="pointer-events-none absolute -right-12 -top-12 w-48 h-48 rounded-full bg-white/10 blur-2xl" />
+              <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="space-y-1.5 max-w-xl">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold tracking-wide uppercase">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur-sm text-[10px] font-extrabold tracking-wide">
                     ⭐ แนะนำสำหรับอาจารย์และงานวิจัย
                   </div>
                   <h3 className="text-lg sm:text-xl font-display font-black leading-snug">
                     📊 ดาวน์โหลดรายงานผลไฟล์ Excel (.xlsx)
                   </h3>
-                  <p className="text-xs text-emerald-50/90 leading-relaxed">
-                    กดปุ่มเดียวได้ไฟล์ Excel แท้ลงเครื่องทันที (ทั้งในโทรศัพท์ ไอแพด และคอมพิวเตอร์) แยกแผ่นชีตพร้อมใช้งานครบทั้ง 4 แผ่น:
+                  <p className="text-xs text-emerald-50/95 leading-relaxed">
+                    เลือกแผ่นชีตที่ต้องการด้านล่าง แล้วกดดาวน์โหลด ({exportTargetStudents.length} คน)
                   </p>
                 </div>
 
                 <button
                   type="button"
-                  onClick={handleExportExcel}
-                  disabled={isExportingExcel}
-                  className="w-full md:w-auto px-5 py-3.5 rounded-2xl bg-white text-emerald-800 hover:bg-emerald-50 disabled:opacity-75 font-display font-black text-xs sm:text-sm shadow-sm active:scale-95 transition-all flex items-center justify-center gap-2 flex-shrink-0"
+                  onClick={() =>
+                    handleExportExcel(exportTargetStudents, exportTargetAnalytics, {
+                      school: exportScope === 'sync_tab' ? selectedSchool : exportSchool,
+                      period: exportScope === 'sync_tab' ? selectedPeriod : exportPeriod,
+                      sheets: exportSheets,
+                    })
+                  }
+                  disabled={isExportingExcel || exportTargetStudents.length === 0}
+                  className="w-full md:w-auto px-5 py-3.5 rounded-2xl bg-white text-teal-800 hover:bg-emerald-50 disabled:opacity-70 font-display font-black text-xs sm:text-sm shadow-lg shadow-black/10 active:scale-95 transition-all flex items-center justify-center gap-2 flex-shrink-0"
                 >
                   <span className={`text-lg ${isExportingExcel ? 'animate-spin' : ''}`}>
                     {isExportingExcel ? '⏳' : '📥'}
                   </span>
-                  <span>{isExportingExcel ? 'กำลังสร้างไฟล์ Excel...' : 'กดดาวน์โหลด Excel (.xlsx) ทันที'}</span>
+                  <span>
+                    {isExportingExcel
+                      ? 'กำลังสร้างไฟล์ Excel...'
+                      : `โหลด Excel (${exportTargetStudents.length} คน)`}
+                  </span>
                 </button>
               </div>
 
-              {/* 4 Sheets Preview Pills */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-white/20 text-[11px]">
-                <div className="bg-white/10 border border-white/10 rounded-xl px-3 py-2">
-                  <b className="block text-white">1. Players</b>
-                  <span className="text-emerald-100 text-[10px]">รายชื่อ & คะแนนรวม</span>
-                </div>
-                <div className="bg-white/10 border border-white/10 rounded-xl px-3 py-2">
-                  <b className="block text-white">2. Item_Binary</b>
-                  <span className="text-emerald-100 text-[10px]">คะแนนรายข้อ 1/0 (SPSS)</span>
-                </div>
-                <div className="bg-white/10 border border-white/10 rounded-xl px-3 py-2">
-                  <b className="block text-white">3. Research</b>
-                  <span className="text-emerald-100 text-[10px]">สถิติวิจัย บทที่ 4</span>
-                </div>
-                <div className="bg-white/10 border border-white/10 rounded-xl px-3 py-2">
-                  <b className="block text-white">4. Certificates</b>
-                  <span className="text-emerald-100 text-[10px]">ทะเบียนเกียรติบัตร</span>
-                </div>
+              {/* 4 Clickable Sheet Checkboxes */}
+              <div className="relative grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-white/20 text-[11px]">
+                {[
+                  { key: 'players', title: '1. Players', sub: 'รายชื่อ & คะแนนรวม' },
+                  { key: 'itemBinary', title: '2. Item_Binary', sub: 'คะแนนรายข้อ 1/0 (SPSS)' },
+                  { key: 'research', title: '3. Research', sub: 'สถิติวิจัย บทที่ 4' },
+                  { key: 'certificates', title: '4. Certificates', sub: 'ทะเบียนเกียรติบัตร' },
+                ].map((sh) => {
+                  const checked = exportSheets[sh.key as keyof typeof exportSheets];
+                  return (
+                    <button
+                      key={sh.key}
+                      type="button"
+                      onClick={() => {
+                        sfx.click();
+                        setExportSheets((prev) => ({ ...prev, [sh.key]: !checked }));
+                      }}
+                      className={`text-left rounded-2xl px-3 py-2.5 border transition-all backdrop-blur-sm ${
+                        checked
+                          ? 'bg-white/20 border-white/50 text-white shadow-sm'
+                          : 'bg-black/10 border-white/10 text-emerald-100/60 opacity-70 hover:opacity-90'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <b className="block truncate">{sh.title}</b>
+                        <span
+                          className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-extrabold flex-shrink-0 ${
+                            checked ? 'bg-white text-teal-700' : 'border border-white/50 text-transparent'
+                          }`}
+                        >
+                          ✓
+                        </span>
+                      </div>
+                      <span className="text-[10px] opacity-90 block truncate mt-0.5">{sh.sub}</span>
+                    </button>
+                  );
+                })}
               </div>
+
+              {/* LINE LIFF / In-App Browser Detection Banner & Download Note */}
+              {inLineApp ? (
+                <div className="relative rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 p-3.5 space-y-2.5 shadow-sm">
+                  <div className="flex items-start gap-2.5">
+                    <span className="text-lg leading-none flex-shrink-0">⚠️</span>
+                    <div className="text-[11px] leading-relaxed">
+                      <p className="font-extrabold text-amber-900">
+                        ตรวจพบว่ากำลังเปิดผ่านแอป LINE (LIFF) — ไม่สามารถดาวน์โหลดไฟล์ได้โดยตรง
+                      </p>
+                      <p className="text-amber-800 mt-0.5">
+                        เบราว์เซอร์ภายในแอป LINE บล็อกการบันทึกไฟล์ .xlsx / .csv กรุณากดปุ่มด้านล่างเพื่อเปิดใน Chrome / Safari หรือเปิดลิงก์นี้บนคอมพิวเตอร์ครับ
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.click();
+                        openInExternalBrowser();
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] shadow-sm transition-colors flex items-center gap-1.5"
+                    >
+                      <span>🌐</span>
+                      <span>เปิดในเบราว์เซอร์ (Chrome / Safari)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.click();
+                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(window.location.href).then(() => {
+                            setEditSuccessToast('📋 คัดลอกลิงก์แล้ว! นำไปวางเปิดในเบราว์เซอร์หรือคอมพิวเตอร์ได้เลย');
+                            setTimeout(() => setEditSuccessToast(null), 3500);
+                          });
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[11px] transition-colors flex items-center gap-1.5"
+                    >
+                      <span>📋</span>
+                      <span>คัดลอกลิงก์ไปเปิดในคอม</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="relative rounded-xl bg-black/15 px-3 py-2 text-[11px] text-emerald-50/95 leading-relaxed flex items-center gap-2">
+                  <span>💡</span>
+                  <span>
+                    <b>หมายเหตุ:</b> หากเปิดผ่านแอป <b>LINE (LIFF)</b> จะไม่สามารถดาวน์โหลดไฟล์ได้ กรุณาเปิดผ่านเว็บเบราว์เซอร์ (Chrome / Safari) หรือบนคอมพิวเตอร์
+                  </span>
+                </div>
+              )}
             </div>
 
-            {/* 3. BENTO ACTION TILES (1 col on Phone, 3 cols on iPad/PC) */}
-            <div className="space-y-2.5">
-              <h3 className="text-xs font-extrabold text-slate-700 px-1">
-                🛠️ เครื่องมือส่งออกและจัดการข้อมูล (แตะเพื่อใช้งาน)
+            {/* 2. CLEAN CLOUD STATUS, CAPACITY & EXPORT SCOPE CARD */}
+            {(() => {
+              const now = new Date();
+              const curYear = now.getFullYear();
+              const curMonth = now.getMonth();
+              const curDay = now.getDate();
+              const monthNamesTh = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+              const curMonthLabel = `${monthNamesTh[curMonth]} ${curYear + 543}`;
+              const todayLabel = `${curDay} ${monthNamesTh[curMonth]}`;
+
+              let todayCount = 0;
+              const thisMonthCount = students.filter((s) => {
+                const dateStr = s.lastActiveAt || s.createdAt;
+                if (!dateStr) return false;
+                const d = new Date(dateStr);
+                if (isNaN(d.getTime())) return false;
+                const sameMonth = d.getFullYear() === curYear && d.getMonth() === curMonth;
+                if (sameMonth && d.getDate() === curDay) todayCount += 1;
+                return sameMonth;
+              }).length;
+
+              const realPayloadBytes = new Blob([JSON.stringify(students)]).size;
+              const avgBytesPerStudent = students.length > 0 ? Math.round(realPayloadBytes / students.length) : 2000;
+              // คำนวณลิมิตจากสเปกจริงของ Supabase Free Tier (500 MB DB / 5 GB Egress ต่อเดือน) อ้างอิงขนาดข้อมูลเฉลี่ยจริงต่อคน
+              const SUPABASE_DB_LIMIT_BYTES = 500 * 1024 * 1024;
+              const SUPABASE_EGRESS_LIMIT_BYTES = 5 * 1024 * 1024 * 1024;
+              const estDbBytesPerStudent = Math.max(4096, avgBytesPerStudent * 4); // รวม Postgres tuple, JSONB, index และ system overhead
+              const estEgressBytesPerStudent = Math.max(200 * 1024, avgBytesPerStudent * 180); // รวมทราฟฟิกทั้งรอบ (เล่นเกม + สอบ Pre/Post + ครูรีเฟรชข้อมูล)
+              const maxStudentsByStorage = Math.floor(SUPABASE_DB_LIMIT_BYTES / estDbBytesPerStudent);
+              const maxStudentsPerMonth = Math.floor(SUPABASE_EGRESS_LIMIT_BYTES / estEgressBytesPerStudent);
+              const remainingByStorage = Math.max(0, maxStudentsByStorage - students.length);
+              const remainingThisMonth = Math.max(0, maxStudentsPerMonth - thisMonthCount);
+              const estUsedDbMB = ((students.length * estDbBytesPerStudent) / (1024 * 1024)).toFixed(2);
+              const monthlyPct = Math.min(100, Math.round((thisMonthCount / Math.max(1, maxStudentsPerMonth)) * 1000) / 10);
+              const storagePct = Math.min(100, Math.round((students.length / Math.max(1, maxStudentsByStorage)) * 1000) / 10);
+              const isNearLimit = monthlyPct >= 85 || storagePct >= 85;
+              const isModerate = !isNearLimit && (monthlyPct >= 65 || storagePct >= 65);
+
+              return (
+                <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80 space-y-4">
+                  {/* Top Header */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-50 to-emerald-50 border border-emerald-200/70 text-emerald-600 flex items-center justify-center text-2xl flex-shrink-0 shadow-sm">
+                        ☁️
+                      </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h2 className="text-sm sm:text-base font-display font-extrabold text-slate-900">
+                            ฐานข้อมูลคลาวด์ & ขอบเขตส่งออก
+                          </h2>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                            Supabase Live
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              isNearLimit
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : isModerate
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-sky-50 text-sky-700 border-sky-200'
+                            }`}
+                          >
+                            {isNearLimit
+                              ? '🔴 ใกล้ถึงลิมิต Supabase แล้ว'
+                              : isModerate
+                                ? '🟡 ใช้งานปานกลาง'
+                                : '🟢 ปกติ ไม่ใกล้ลิมิต'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          ข้อมูลจริงในระบบ <b className="text-slate-800">{students.length.toLocaleString()} คน</b> (เฉลี่ย <b className="text-slate-700">{avgBytesPerStudent.toLocaleString()} B/คน</b>) ·{' '}
+                          <a
+                            href="https://supabase.com/dashboard/project/yxljxtlgnjwqxhjgfhdv/settings/billing/usage"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 hover:underline font-bold"
+                          >
+                            เช็ค Usage จริงบน Supabase ↗
+                          </a>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-blue-50 border border-blue-200 text-blue-800 text-xs font-extrabold self-start sm:self-center flex-shrink-0">
+                      <span>📦 พร้อมส่งออก:</span>
+                      <span className="font-mono">{exportTargetStudents.length.toLocaleString()} คน</span>
+                    </div>
+                  </div>
+
+                  {/* Flat 3-Column Cloud Metrics Linked to Supabase Free Limits */}
+                  <div className="rounded-2xl bg-slate-50/80 border border-slate-100 grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/70">
+                    <div className="p-3 sm:px-3.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1 text-[11px]">
+                        <span className="font-bold text-slate-700 truncate">⚡ วันนี้ ({todayLabel})</span>
+                        <span className="font-mono font-extrabold text-indigo-700 whitespace-nowrap">
+                          {todayCount.toLocaleString()} คน
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-indigo-500 transition-all"
+                          style={{ width: `${Math.max(2, Math.min(100, (todayCount / Math.max(1, remainingThisMonth)) * 100))}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        วันนี้รองรับได้อีกสูงสุด ~<b className="text-slate-700">{remainingThisMonth.toLocaleString()} คน</b> (ตามโควต้าที่เหลือของเดือนนี้)
+                      </p>
+                    </div>
+
+                    <div className="p-3 sm:px-3.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1 text-[11px]">
+                        <span className="font-bold text-slate-700 truncate">📅 เดือนนี้ ({curMonthLabel})</span>
+                        <span className="font-mono font-extrabold text-blue-700 whitespace-nowrap">
+                          {thisMonthCount.toLocaleString()} / ~{maxStudentsPerMonth.toLocaleString()} คน
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            monthlyPct >= 85 ? 'bg-rose-500' : monthlyPct >= 65 ? 'bg-amber-500' : 'bg-blue-500'
+                          }`}
+                          style={{ width: `${Math.max(2, monthlyPct)}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        รับได้อีก ~<b className="text-slate-700">{remainingThisMonth.toLocaleString()} คน</b> (อิง 5 GB Egress ÷ ข้อมูลจริง)
+                      </p>
+                    </div>
+
+                    <div className="p-3 sm:px-3.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1 text-[11px]">
+                        <span className="font-bold text-slate-700 truncate">💾 พื้นที่สะสม (500 MB)</span>
+                        <span className="font-mono font-extrabold text-emerald-700 whitespace-nowrap">
+                          ~{estUsedDbMB} / 500 MB
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            storagePct >= 85 ? 'bg-rose-500' : storagePct >= 65 ? 'bg-amber-500' : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.max(2, storagePct)}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        เก็บสะสมได้อีก ~<b className="text-slate-700">{remainingByStorage.toLocaleString()} คน</b> (จาก ~{maxStudentsByStorage.toLocaleString()} คน)
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Independent Export Scope Controls */}
+                  <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-slate-500 mr-1">ขอบเขตข้อมูลที่จะส่งออก:</span>
+                      {[
+                        { id: 'all', label: `🌐 ทั้งหมดทุกคน (${students.length})` },
+                        { id: 'custom', label: '🏫 เลือกโรงเรียน / ช่วงเวลาเอง' },
+                        { id: 'sync_tab', label: `👥 ใช้ตามแท็บรายชื่อ (${filteredStudents.length})` },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            sfx.click();
+                            setExportScope(opt.id as any);
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                            exportScope === opt.id
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                              : 'bg-slate-50 text-slate-700 border-slate-200/80 hover:bg-slate-100'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {exportScope === 'custom' && (
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 grid grid-cols-1 sm:grid-cols-3 gap-2 animate-fade-in">
+                        <select
+                          value={exportSchool}
+                          onChange={(e) => setExportSchool(e.target.value)}
+                          className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800"
+                        >
+                          <option value="all">🏫 ทุกโรงเรียน ({availableSchools.length} แห่ง)</option>
+                          {availableSchools.map((sch) => (
+                            <option key={sch} value={sch}>
+                              🏫 {sch}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          value={exportPeriod}
+                          onChange={(e) => setExportPeriod(e.target.value)}
+                          className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800"
+                        >
+                          <option value="all">🕒 ทุกช่วงเวลา</option>
+                          <option value="today_morning">☀️ วันนี้ — รอบเช้า</option>
+                          <option value="today_afternoon">🌤️ วันนี้ — รอบบ่าย</option>
+                          <option value="today">📅 วันนี้ (ทั้งวัน)</option>
+                          <option value="7days">📅 7 วันล่าสุด</option>
+                          <option value="30days">📅 30 วันล่าสุด</option>
+                        </select>
+
+                        <select
+                          value={exportSortBy}
+                          onChange={(e) => setExportSortBy(e.target.value as any)}
+                          className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800"
+                        >
+                          <option value="recent">เรียงตาม: 🕒 ล่าสุด</option>
+                          <option value="post_desc">เรียงตาม: 🏆 Post-test สูง→ต่ำ</option>
+                          <option value="xp_desc">เรียงตาม: ⭐ XP สูง→ต่ำ</option>
+                          <option value="name_asc">เรียงตาม: 🔤 ชื่อ ก–ฮ</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 3. COMPACT HORIZONTAL ACTION TILES */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-extrabold text-slate-600 px-1">
+                🛠️ เครื่องมือส่งออกและจัดการข้อมูล ({exportTargetStudents.length} คน)
               </h3>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {/* Tile 1: SPSS CSV (1/0) */}
                 <button
                   type="button"
-                  onClick={handleDownloadBinaryCsv}
-                  className="p-4 rounded-3xl bg-white border border-slate-200/80 shadow-sm hover:border-indigo-300 active:scale-95 transition-all text-left flex flex-col justify-between gap-3"
+                  onClick={() =>
+                    handleDownloadBinaryCsv(
+                      exportTargetStudents,
+                      exportScope === 'sync_tab' ? selectedSchool : exportSchool,
+                      exportScope === 'sync_tab' ? selectedPeriod : exportPeriod
+                    )
+                  }
+                  className="p-3.5 rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:border-indigo-300 hover:shadow-md active:scale-[0.98] transition-all text-left flex items-center gap-3"
                 >
-                  <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-2xl shadow-sm">
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center text-xl flex-shrink-0">
                     📥
                   </div>
-                  <div>
-                    <p className="font-display font-extrabold text-xs sm:text-sm text-slate-900 leading-snug">
+                  <div className="min-w-0">
+                    <p className="font-display font-extrabold text-xs sm:text-sm text-slate-900 truncate">
                       ดาวน์โหลด CSV (1/0)
                     </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                      ไฟล์รหัส 1/0 สำหรับโปรแกรม SPSS
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      ไฟล์รหัส 1/0 สำหรับ SPSS
                     </p>
                   </div>
                 </button>
@@ -3411,18 +4835,18 @@ export default function TeacherAdmin() {
                 {/* Tile 2: 1-Tap TSV Copy */}
                 <button
                   type="button"
-                  onClick={handleCopyTableToClipboard}
-                  className="p-4 rounded-3xl bg-white border border-slate-200/80 shadow-sm hover:border-amber-300 active:scale-95 transition-all text-left flex flex-col justify-between gap-3"
+                  onClick={() => handleCopyTableToClipboard(exportTargetStudents)}
+                  className="p-3.5 rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:border-amber-300 hover:shadow-md active:scale-[0.98] transition-all text-left flex items-center gap-3"
                 >
-                  <div className="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-2xl shadow-sm">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-100 text-amber-600 flex items-center justify-center text-xl flex-shrink-0">
                     📋
                   </div>
-                  <div>
-                    <p className="font-display font-extrabold text-xs sm:text-sm text-slate-900 leading-snug">
+                  <div className="min-w-0">
+                    <p className="font-display font-extrabold text-xs sm:text-sm text-slate-900 truncate">
                       {copySuccess ? '✓ คัดลอกตารางแล้ว!' : 'คัดลอกตาราง (TSV)'}
                     </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                      กดปุ่มเดียว แล้ววาง (Ctrl+V) ใน Excel
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      วาง (Ctrl+V) ใน Excel ทันที
                     </p>
                   </div>
                 </button>
@@ -3432,89 +4856,36 @@ export default function TeacherAdmin() {
                   href="https://supabase.com/dashboard/project/yxljxtlgnjwqxhjgfhdv/editor"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="p-4 rounded-3xl bg-white border border-slate-200/80 shadow-sm hover:border-blue-300 active:scale-95 transition-all text-left flex flex-col justify-between gap-3"
+                  className="p-3.5 rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:border-blue-300 hover:shadow-md active:scale-[0.98] transition-all text-left flex items-center gap-3"
                 >
-                  <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center text-2xl shadow-sm">
+                  <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-100 text-sky-600 flex items-center justify-center text-xl flex-shrink-0">
                     🌐
                   </div>
-                  <div>
-                    <p className="font-display font-extrabold text-xs sm:text-sm text-slate-900 leading-snug">
+                  <div className="min-w-0">
+                    <p className="font-display font-extrabold text-xs sm:text-sm text-slate-900 truncate">
                       เปิด Supabase Studio ↗
                     </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                      ดูตารางฐานข้อมูลคลาวด์โดยตรง
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      ดูฐานข้อมูลคลาวด์โดยตรง
                     </p>
                   </div>
                 </a>
               </div>
             </div>
 
-            {/* 4. COLLAPSIBLE GUIDES (พับเก็บได้ ไม่เกะกะหน้าจอมือถือ) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {/* Guide 1 */}
-              <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80 space-y-3 self-start">
-                <div
-                  onClick={() => setShowExportGuide(!showExportGuide)}
-                  className="flex items-center justify-between cursor-pointer select-none"
-                >
-                  <h3 className="font-display font-extrabold text-slate-900 text-xs sm:text-sm flex items-center gap-2">
-                    <span>📚</span> คู่มือการนำข้อมูลไปใช้งานวิจัย
-                  </h3>
-                  <span className="text-[11px] text-slate-400 font-mono">{showExportGuide ? '▲ ซ่อน' : '▼ เปิดดู'}</span>
-                </div>
-
-                {showExportGuide && (
-                  <div className="space-y-2.5 text-xs pt-2 border-t border-slate-100 animate-fade-in">
-                    <div className="p-3 rounded-2xl bg-emerald-50/60 border border-emerald-100 space-y-1">
-                      <p className="font-bold text-emerald-900">📊 1. ไฟล์ Excel (.xlsx) ครบ 4 ชีต</p>
-                      <p className="text-slate-600 text-[11px] leading-relaxed">
-                        กดปุ่มสีเขียวด้านบนเพื่อรับไฟล์ Excel ที่รวมรายชื่อนักเรียน, คะแนนรายข้อ 1/0, สรุปสถิติบทที่ 4 และทะเบียนเกียรติบัตรไว้ในไฟล์เดียว
-                      </p>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-indigo-50/60 border border-indigo-100 space-y-1">
-                      <p className="font-bold text-indigo-900">🔢 2. ไฟล์ CSV (1/0) สำหรับ SPSS</p>
-                      <p className="text-slate-600 text-[11px] leading-relaxed">
-                        แปลงข้อที่ตอบถูกเป็น 1 และตอบผิดเป็น 0 พร้อมตั้งชื่อตัวแปร Pre_K1 - Post_K8 สำหรับนำเข้าโปรแกรม SPSS หาค่า p, r และ Alpha ได้ทันที
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Guide 2: Data Dictionary */}
-              <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200/80 space-y-3 self-start">
-                <div
-                  onClick={() => setShowDataDictionary(!showDataDictionary)}
-                  className="flex items-center justify-between cursor-pointer select-none"
-                >
-                  <h3 className="font-display font-extrabold text-slate-900 text-xs sm:text-sm flex items-center gap-2">
-                    <span>📋</span> โครงสร้างข้อมูลหลัก 18 คอลัมน์
-                  </h3>
-                  <span className="text-[11px] text-slate-400 font-mono">{showDataDictionary ? '▲ ซ่อน' : '▼ เปิดดู'}</span>
-                </div>
-
-                {showDataDictionary && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-2 border-t border-slate-100 animate-fade-in">
-                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-                      <p className="font-bold text-slate-800">1. ข้อมูลผู้เรียน</p>
-                      <p className="text-[11px] text-slate-500">ลำดับ, รหัส ID, ชื่อ-นามสกุล, ชื่อเล่น, ชั้น, โรงเรียน</p>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-                      <p className="font-bold text-sky-800">2. ก่อนเรียน & หลังเรียน</p>
-                      <p className="text-[11px] text-slate-500">Pre/Post ความรู้ (%), ทักษะปฏิเสธ (/100), พัฒนาการ (Delta %)</p>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-                      <p className="font-bold text-indigo-800">3. ภารกิจเกม & แชตบอต</p>
-                      <p className="text-[11px] text-slate-500">ด่านที่ผ่าน (1-8), คะแนน XP, ประเมินความพึงพอใจบอท (1-5)</p>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-                      <p className="font-bold text-amber-800">4. ทะเบียนเกียรติบัตร</p>
-                      <p className="text-[11px] text-slate-500">เลขที่เกียรติบัตร, วันที่ออกเกียรติบัตร, เวลาใช้งานล่าสุด</p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
+            {/* 4. COLLAPSIBLE GUIDES & ACTIVITY LOG */}
+            <TeacherExportExtras
+              showExportGuide={showExportGuide}
+              setShowExportGuide={setShowExportGuide}
+              showDataDictionary={showDataDictionary}
+              setShowDataDictionary={setShowDataDictionary}
+              activityLogs={activityLogs}
+              isLoadingLogs={isLoadingLogs}
+              onRefreshLogs={() => {
+                sfx.click();
+                loadActivityLogs();
+              }}
+            />
           </div>
         )}
       </main>
@@ -3665,7 +5036,7 @@ export default function TeacherAdmin() {
                           ผ่านแล้ว {selectedStudent.stagesCompletedCount}/{selectedStudent.totalStages} ด่าน
                         </span>
                       </div>
-                      <span className="font-display font-bold text-base text-detective-800">
+                      <span className="font-display font-bold text-base text-blue-800">
                         {selectedStudent.totalXP.toLocaleString()} XP
                       </span>
                     </div>
@@ -3706,7 +5077,7 @@ export default function TeacherAdmin() {
                           return (
                             <div
                               key={q.no}
-                              className="p-3.5 rounded-2xl border border-slate-200 bg-white space-y-2 hover:border-detective-300 transition-colors"
+                              className="p-3.5 rounded-2xl border border-slate-200 bg-white space-y-2 hover:border-blue-300 transition-colors"
                             >
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-start gap-2">
@@ -3963,7 +5334,7 @@ export default function TeacherAdmin() {
                 <div className="space-y-1.5">
                   <label className="font-bold text-slate-700 flex items-center justify-between">
                     <span>โรงเรียน / สถาบันการศึกษา</span>
-                    <span className="text-[10px] text-detective-600 font-semibold">แตะเพื่อค้นหา</span>
+                    <span className="text-[10px] text-blue-600 font-semibold">แตะเพื่อค้นหา</span>
                   </label>
                   <SchoolSelectorModal
                     selectedSchool={editSchool}
@@ -3987,7 +5358,7 @@ export default function TeacherAdmin() {
                   type="button"
                   onClick={handleSaveEdit}
                   disabled={isSavingEdit}
-                  className="px-5 py-2 rounded-xl bg-detective-600 hover:bg-detective-700 text-white font-bold text-xs shadow-clay flex items-center gap-1.5 transition-all"
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all"
                 >
                   {isSavingEdit ? (
                     <>
@@ -4007,16 +5378,362 @@ export default function TeacherAdmin() {
         )}
       </AnimatePresence>
 
+      {/* Add Student Modal */}
+      <AnimatePresence>
+        {showAddModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
+            <motion.form
+              onSubmit={handleAddStudent}
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-100 p-5 sm:p-6 space-y-4 max-h-[90vh] flex flex-col overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3 flex-shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center text-xl shadow-sm">
+                    ➕
+                  </div>
+                  <div>
+                    <h3 className="font-display font-extrabold text-slate-900 text-base">
+                      เพิ่มรายชื่อนักศึกษาเข้าระบบ
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      บันทึกลงฐานข้อมูลคลาวด์ Supabase ทันที
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="w-8 h-8 rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 flex items-center justify-center font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="overflow-y-auto pr-1 space-y-3 text-xs flex-1">
+                <div className="space-y-1">
+                  <label className="font-bold text-slate-700">ชื่อ-นามสกุลจริง *</label>
+                  <input
+                    type="text"
+                    required
+                    value={addRealName}
+                    onChange={(e) => setAddRealName(e.target.value)}
+                    placeholder="เช่น ด.ช. สมชาย ใจดี"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700">รหัสประจำตัว (ID) *</label>
+                    <input
+                      type="text"
+                      required
+                      value={addIdCode}
+                      onChange={(e) => setAddIdCode(e.target.value)}
+                      placeholder="เช่น พร15"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 font-bold"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700">ชื่อเล่น</label>
+                    <input
+                      type="text"
+                      value={addNickname}
+                      onChange={(e) => setAddNickname(e.target.value)}
+                      placeholder="เช่น บอล"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-bold text-slate-700">ระดับชั้น</label>
+                  <select
+                    value={addGrade}
+                    onChange={(e) => setAddGrade(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 font-semibold"
+                  >
+                    <optgroup label="ประถมศึกษา">
+                      <option value="ป.4">ป.4</option>
+                      <option value="ป.5">ป.5</option>
+                      <option value="ป.6">ป.6</option>
+                    </optgroup>
+                    <optgroup label="มัธยมศึกษา / อาชีวะ">
+                      <option value="ม.1">ม.1</option>
+                      <option value="ม.2">ม.2</option>
+                      <option value="ม.3">ม.3</option>
+                      <option value="ม.4">ม.4</option>
+                      <option value="ม.5">ม.5</option>
+                      <option value="ม.6">ม.6</option>
+                      <option value="ปวช.1">ปวช.1</option>
+                      <option value="ปวช.2">ปวช.2</option>
+                      <option value="ปวช.3">ปวช.3</option>
+                      <option value="อื่นๆ">อื่นๆ</option>
+                    </optgroup>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="font-bold text-slate-700 flex items-center justify-between">
+                    <span>โรงเรียน / สถาบันการศึกษา *</span>
+                    <span className="text-[10px] text-blue-600 font-semibold">แตะเพื่อค้นหา</span>
+                  </label>
+                  <SchoolSelectorModal
+                    selectedSchool={addSchool}
+                    customSchoolText={addCustomSchool}
+                    onSelectSchool={(sch) => setAddSchool(sch)}
+                    onChangeCustomText={(txt) => setAddCustomSchool(txt)}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-slate-100">
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-600">คะแนน Pre-test (%) <span className="font-normal text-slate-400">(ถ้ามี)</span></label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={addPreScore}
+                      onChange={(e) => setAddPreScore(e.target.value)}
+                      placeholder="0–100"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-600">คะแนน Post-test (%) <span className="font-normal text-slate-400">(ถ้ามี)</span></label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={addPostScore}
+                      onChange={(e) => setAddPostScore(e.target.value)}
+                      placeholder="0–100"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50 text-xs"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingAdd}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all"
+                >
+                  <span>{isSavingAdd ? '⏳ กำลังบันทึก...' : '✓ เพิ่มรายชื่อเข้าระบบ'}</span>
+                </button>
+              </div>
+            </motion.form>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Bulk Excel/CSV Student Import Modal */}
+      <AnimatePresence>
+        {showImportModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-sm animate-fade-in">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl border border-slate-100 p-5 sm:p-6 space-y-4 max-h-[90vh] flex flex-col overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3 flex-shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-sky-50 text-sky-700 flex items-center justify-center text-xl shadow-sm">
+                    📥
+                  </div>
+                  <div>
+                    <h3 className="font-display font-extrabold text-slate-900 text-base">
+                      นำเข้ารายชื่อนักศึกษาจาก Excel / CSV
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      อัปโหลดไฟล์ .xlsx, .xls หรือ .csv เพื่อเพิ่มทีเดียวหลายคน
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="w-8 h-8 rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 flex items-center justify-center font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="overflow-y-auto pr-1 space-y-3 text-xs flex-1">
+                <div className="p-3 rounded-2xl bg-sky-50/70 border border-sky-200/80 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="text-[11px] text-sky-900">
+                      <b>คอลัมน์ที่รองรับ:</b> รหัสประจำตัว (ID)<span className="text-rose-600 font-bold">*</span>, ชื่อ-นามสกุลจริง<span className="text-rose-600 font-bold">*</span>, ชื่อเล่น, ระดับชั้น, โรงเรียน, Pre-test, Post-test
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadImportTemplate}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 font-bold text-[11px] flex-shrink-0 shadow-sm transition-colors"
+                    >
+                      📊 โหลดไฟล์ตัวอย่าง (.xlsx)
+                    </button>
+                  </div>
+
+                  {/* ตัวอย่างหน้าตาไฟล์ Excel ที่อาจารย์ใช้กรอกข้อมูล */}
+                  <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-inner">
+                    <div className="px-2.5 py-1.5 bg-emerald-50 border-b border-emerald-100 flex items-center justify-between text-[10px] font-bold text-emerald-800">
+                      <span>📋 ตัวอย่างตารางใน Excel (ใส่ได้ทั้งห้องไม่จำกัดจำนวนคน)</span>
+                      <span className="text-slate-500 font-normal">* จำเป็นต้องมี</span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[10px]">
+                        <thead>
+                          <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                            <th className="px-2 py-1.5 font-bold whitespace-nowrap border-r border-slate-200">รหัสประจำตัว (ID)*</th>
+                            <th className="px-2 py-1.5 font-bold whitespace-nowrap border-r border-slate-200">ชื่อ-นามสกุลจริง*</th>
+                            <th className="px-2 py-1.5 font-bold whitespace-nowrap border-r border-slate-200">ชื่อเล่น</th>
+                            <th className="px-2 py-1.5 font-bold whitespace-nowrap border-r border-slate-200">ระดับชั้น</th>
+                            <th className="px-2 py-1.5 font-bold whitespace-nowrap border-r border-slate-200">โรงเรียน</th>
+                            <th className="px-2 py-1.5 font-bold whitespace-nowrap border-r border-slate-200">Pre-test (%)</th>
+                            <th className="px-2 py-1.5 font-bold whitespace-nowrap">Post-test (%)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-slate-600">
+                          <tr>
+                            <td className="px-2 py-1 font-mono text-blue-700 border-r border-slate-100">67001</td>
+                            <td className="px-2 py-1 whitespace-nowrap border-r border-slate-100">ด.ช. สมชาย ใจดี</td>
+                            <td className="px-2 py-1 border-r border-slate-100">บอล</td>
+                            <td className="px-2 py-1 border-r border-slate-100">ม.2</td>
+                            <td className="px-2 py-1 whitespace-nowrap border-r border-slate-100">โรงเรียนตัวอย่างวิทยา</td>
+                            <td className="px-2 py-1 text-center text-slate-400 border-r border-slate-100">-</td>
+                            <td className="px-2 py-1 text-center text-slate-400">-</td>
+                          </tr>
+                          <tr className="bg-slate-50/50">
+                            <td className="px-2 py-1 font-mono text-blue-700 border-r border-slate-100">67002</td>
+                            <td className="px-2 py-1 whitespace-nowrap border-r border-slate-100">ด.ญ. สุดา รักเรียน</td>
+                            <td className="px-2 py-1 border-r border-slate-100">ฟ้า</td>
+                            <td className="px-2 py-1 border-r border-slate-100">ม.2</td>
+                            <td className="px-2 py-1 whitespace-nowrap border-r border-slate-100">โรงเรียนตัวอย่างวิทยา</td>
+                            <td className="px-2 py-1 text-center font-semibold text-blue-700 border-r border-slate-100">60</td>
+                            <td className="px-2 py-1 text-center text-slate-400">-</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2 py-1 font-mono text-blue-700 border-r border-slate-100">67003</td>
+                            <td className="px-2 py-1 whitespace-nowrap border-r border-slate-100">นาย กิตติพงษ์ มั่นคง</td>
+                            <td className="px-2 py-1 border-r border-slate-100">กิต</td>
+                            <td className="px-2 py-1 border-r border-slate-100">ม.3</td>
+                            <td className="px-2 py-1 whitespace-nowrap border-r border-slate-100">โรงเรียนตัวอย่างวิทยา</td>
+                            <td className="px-2 py-1 text-center font-semibold text-blue-700 border-r border-slate-100">55</td>
+                            <td className="px-2 py-1 text-center font-semibold text-emerald-700">90</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+
+                <label className="block border-2 border-dashed border-slate-300 hover:border-blue-400 rounded-2xl p-5 text-center cursor-pointer bg-slate-50/60 transition-colors">
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleImportFileChange}
+                    className="hidden"
+                  />
+                  <p className="text-2xl mb-1">📂</p>
+                  <p className="font-bold text-slate-700 text-xs">
+                    {importFileName ? `ไฟล์ที่เลือก: ${importFileName}` : 'คลิกเพื่อเลือกไฟล์ Excel (.xlsx) หรือ CSV'}
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    รองรับทั้งภาษาไทยและอังกฤษ
+                  </p>
+                </label>
+
+                {importError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold text-xs">
+                    ⚠️ {importError}
+                  </div>
+                )}
+
+                {importRows.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="font-bold text-emerald-700 text-xs">
+                      ✓ พบข้อมูลพร้อมนำเข้าทั้งหมด {importRows.length} คน (ตัวอย่าง 5 คนแรก):
+                    </p>
+                    <div className="rounded-2xl border border-slate-200 overflow-hidden divide-y divide-slate-100">
+                      {importRows.slice(0, 5).map((r, i) => (
+                        <div key={i} className="px-3 py-2 bg-slate-50/50 flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-bold text-slate-800 truncate">
+                            {i + 1}. {r.realName} <span className="text-blue-700">({r.idCode})</span>
+                          </span>
+                          <span className="text-slate-500 flex-shrink-0">
+                            {r.grade} · {r.school}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50 text-xs"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={importRows.length === 0 || isImportingBatch}
+                  onClick={handleConfirmBulkImport}
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-xs shadow-sm transition-all"
+                >
+                  {isImportingBatch ? '⏳ กำลังนำเข้า...' : `✓ นำเข้าทั้งหมด (${importRows.length} คน)`}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Teacher Quick-Start Guide Modal */}
+      <TeacherGuideModal open={showTeacherGuide} onClose={() => setShowTeacherGuide(false)} />
+
+      {/* Unified In-App Warning / Confirmation Modal */}
+      <TeacherConfirmModal
+        dialog={confirmDialog}
+        isRunning={isConfirmRunning}
+        onClose={() => setConfirmDialog(null)}
+        onConfirmClick={async () => {
+          if (!confirmDialog) return;
+          setIsConfirmRunning(true);
+          try {
+            await confirmDialog.onConfirm();
+          } finally {
+            setIsConfirmRunning(false);
+            setConfirmDialog(null);
+          }
+        }}
+      />
+
       {/* Toast Notification */}
       <AnimatePresence>
-        {editSuccessToast && (
+        {(editSuccessToast || saveSuccessMsg) && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 20 }}
-            className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-lg border border-slate-700 text-xs font-bold flex items-center gap-2"
+            className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-lg border border-slate-700 text-xs font-bold flex items-center gap-2 max-w-[calc(100vw-3rem)]"
           >
-            <span>{editSuccessToast}</span>
+            <span>{editSuccessToast || '✓ บันทึกและซิงค์การตั้งค่าไปยังผู้เรียนแล้ว'}</span>
           </motion.div>
         )}
       </AnimatePresence>

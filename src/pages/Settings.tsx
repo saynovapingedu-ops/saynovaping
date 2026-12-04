@@ -5,8 +5,10 @@ import { useAdminStore } from '../store/adminStore';
 import { sfx } from '../lib/sound';
 import { startBgm, stopBgm } from '../lib/bgm';
 import PageHeader from '../components/PageHeader';
-import { SCENARIO_META } from '../scenarios';
+import { SCENARIO_META, CERT_STAGE_COUNT } from '../scenarios';
 import { APP_VERSION } from '../lib/changelog';
+import { usePlayerStore } from '../store/playerStore';
+import { logTeacherActivity, fetchTeacherPasscode } from '../lib/cloudSync';
 
 interface ToggleRowProps {
   icon: string;
@@ -57,19 +59,38 @@ export default function Settings() {
   const nav = useNavigate();
   const s = useSettingsStore();
   const admin = useAdminStore();
+  const player = usePlayerStore();
 
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [passcode, setPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
   const [passError, setPassError] = useState(false);
 
-  const handleAdminAuth = (e: React.FormEvent) => {
+  const isTeacherLoggedIn =
+    admin.isTeacherAuthenticated && sessionStorage.getItem('hd_teacher_auth') === '1';
+
+  const openAdminModal = () => {
+    setPasscode('');
+    setShowPasscode(false);
+    setPassError(false);
+    setShowAdminModal(true);
+    fetchTeacherPasscode().then((code) => admin.setActivePasscode(code)).catch(() => {});
+  };
+
+  const handleAdminAuth = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (admin.loginTeacher(passcode)) {
+    const actor = player.lineName || player.realName || player.nickname || 'ผู้ใช้งาน';
+    const latestCode = await fetchTeacherPasscode().catch(() => admin.activePasscode);
+    admin.setActivePasscode(latestCode);
+    if (admin.loginTeacher(passcode, latestCode)) {
       sfx.correct();
+      logTeacherActivity('🔓 เข้าสู่ระบบ', 'เข้าสู่แดชบอร์ดอาจารย์ผ่านหน้าการตั้งค่า', actor);
       setShowAdminModal(false);
+      setPasscode('');
       nav('/teacher-admin');
     } else {
       sfx.wrong();
+      logTeacherActivity('⚠️ รหัสผิด', 'พยายามเข้าสู่แดชบอร์ดอาจารย์ (กรอกรหัสไม่ถูกต้อง)', actor);
       setPassError(true);
     }
   };
@@ -188,37 +209,66 @@ export default function Settings() {
           <p className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1 mb-2">
             สำหรับครู / อาจารย์
           </p>
-          <div className="bg-[#FFFCF7] rounded-3xl border border-stone-200/80 shadow-clay overflow-hidden">
+          <div className="bg-gradient-to-br from-[#FFFCF7] via-[#F7FBFF] to-[#EEF6FF] rounded-3xl border border-sky-200/80 shadow-clay overflow-hidden">
             <button
               type="button"
               onClick={() => {
                 sfx.click();
-                if (admin.isTeacherAuthenticated && sessionStorage.getItem('hd_teacher_auth') === '1') {
+                if (isTeacherLoggedIn) {
                   nav('/teacher-admin');
                 } else {
-                  setShowAdminModal(true);
+                  openAdminModal();
                 }
               }}
-              className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left hover:bg-slate-50/80 active:bg-slate-100/70 transition-colors"
+              className="w-full flex items-center gap-3.5 p-4 text-left hover:bg-sky-50/60 active:scale-[0.995] transition-all group"
             >
-              <div className="w-9 h-9 min-w-[36px] rounded-xl bg-sky-50 text-sky-700 shadow-clay-sm flex items-center justify-center text-base flex-shrink-0">
+              <div className="w-12 h-12 min-w-[48px] rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-clay-blue flex items-center justify-center text-2xl flex-shrink-0 group-hover:scale-105 transition-transform">
                 👨‍🏫
               </div>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <p className="font-bold text-slate-800 text-sm leading-snug">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="font-display font-extrabold text-slate-900 text-sm sm:text-[15px] leading-snug">
                     แดชบอร์ดอาจารย์
                   </p>
-                  <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-                    {admin.isTeacherAuthenticated && sessionStorage.getItem('hd_teacher_auth') === '1' ? 'เข้าสู่ระบบแล้ว' : 'มีรหัสผ่าน'}
-                  </span>
+                  {isTeacherLoggedIn ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100/90 border border-emerald-200/80 px-2 py-0.5 rounded-full">
+                      <span>✓</span>
+                      <span>เข้าสู่ระบบแล้ว</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded-full">
+                      <span>🔒</span>
+                      <span>มีรหัสผ่าน</span>
+                    </span>
+                  )}
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                  ดูคะแนนนักเรียน รายงานสถิติ และส่งออก Excel
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  ดูคะแนนนักเรียน วิเคราะห์สถิติ และส่งออก Excel
                 </p>
               </div>
-              <span className="text-slate-400 text-sm font-bold flex-shrink-0">→</span>
+              <div className="flex-shrink-0 flex items-center gap-1 px-3 py-2 rounded-xl bg-sky-600 group-hover:bg-sky-700 text-white text-xs font-bold shadow-sm transition-colors">
+                <span>{isTeacherLoggedIn ? 'เปิด' : 'เข้าสู่ระบบ'}</span>
+                <span aria-hidden="true">→</span>
+              </div>
             </button>
+
+            {isTeacherLoggedIn && (
+              <div className="px-4 py-2.5 bg-white/70 border-t border-sky-100 flex items-center justify-between text-[11px]">
+                <span className="text-slate-500 font-medium">
+                  สถานะ: ปลดล็อกสิทธิ์อาจารย์ชั่วคราวในแท็บนี้
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.click();
+                    admin.logoutTeacher();
+                  }}
+                  className="font-bold text-rose-600 hover:text-rose-700 px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors"
+                >
+                  🚪 ออกจากระบบ
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -238,7 +288,7 @@ export default function Settings() {
               <div className="flex items-center justify-between py-1 border-t border-slate-100">
                 <span className="text-slate-500 font-medium">เนื้อหาบทเรียน</span>
                 <span className="font-bold text-slate-800">
-                  {SCENARIO_META.length} ด่าน (บทหลัก 8 + เสริม 4)
+                  {SCENARIO_META.length} ด่าน (บทหลัก {CERT_STAGE_COUNT} + เสริม {SCENARIO_META.length - CERT_STAGE_COUNT})
                 </span>
               </div>
               <div className="flex items-center justify-between py-1 border-t border-slate-100">
@@ -286,21 +336,31 @@ export default function Settings() {
             </div>
 
             <form onSubmit={handleAdminAuth} className="space-y-3 pt-1">
-              <input
-                type="password"
-                value={passcode}
-                onChange={(e) => {
-                  setPasscode(e.target.value);
-                  setPassError(false);
-                }}
-                placeholder="ใส่รหัสผ่านอาจารย์"
-                className={`w-full px-4 py-2.5 rounded-2xl border text-center font-bold tracking-widest text-sm focus:outline-none focus:ring-2 bg-white transition-all ${
-                  passError
-                    ? 'border-rose-400 focus:ring-rose-200 text-rose-600'
-                    : 'border-slate-200 focus:ring-sky-300 text-slate-800'
-                }`}
-                autoFocus
-              />
+              <div className="relative">
+                <input
+                  type={showPasscode ? 'text' : 'password'}
+                  value={passcode}
+                  onChange={(e) => {
+                    setPasscode(e.target.value);
+                    setPassError(false);
+                  }}
+                  placeholder="ใส่รหัสผ่านอาจารย์"
+                  className={`w-full pl-10 pr-10 py-2.5 rounded-2xl border text-center font-bold tracking-widest text-sm focus:outline-none focus:ring-2 bg-white transition-all ${
+                    passError
+                      ? 'border-rose-400 focus:ring-rose-200 text-rose-600'
+                      : 'border-slate-200 focus:ring-sky-300 text-slate-800'
+                  }`}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPasscode((v) => !v)}
+                  aria-label={showPasscode ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm p-1 rounded-lg transition-colors"
+                >
+                  {showPasscode ? '🙈' : '👁️'}
+                </button>
+              </div>
               {passError && (
                 <p className="text-[11px] font-bold text-rose-500 text-center animate-shake">
                   ❌ รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง

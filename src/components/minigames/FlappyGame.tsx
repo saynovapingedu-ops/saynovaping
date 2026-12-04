@@ -18,6 +18,7 @@ const BIRD_X = 90;
 const BIRD_R = 14;
 
 interface Pipe { x: number; gapY: number; passed?: boolean; }
+interface Particle { x: number; y: number; vx: number; vy: number; life: number; color: string; }
 
 export default function FlappyGame({ goalScore, onComplete }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -28,6 +29,8 @@ export default function FlappyGame({ goalScore, onComplete }: Props) {
   const birdY = useRef(H / 2);
   const vy = useRef(0);
   const pipes = useRef<Pipe[]>([]);
+  const particles = useRef<Particle[]>([]);
+  const cloudX = useRef(0);
   const scoreRef = useRef(0);
   const spawnT = useRef(0);
   const rafRef = useRef<number | null>(null);
@@ -37,10 +40,33 @@ export default function FlappyGame({ goalScore, onComplete }: Props) {
   const setPhaseBoth = (p: 'ready' | 'playing' | 'over') => { phaseRef.current = p; setPhase(p); };
 
   const flap = useCallback(() => {
-    if (phaseRef.current === 'playing') { vy.current = -6; sfx.click(); vibrate(8); }
+    if (phaseRef.current === 'playing') {
+      vy.current = -6;
+      sfx.click();
+      vibrate(8);
+      for (let i = 0; i < 4; i++) {
+        particles.current.push({
+          x: BIRD_X - 10,
+          y: birdY.current + 6,
+          vx: -1.5 - Math.random() * 1.5,
+          vy: (Math.random() - 0.5) * 2,
+          life: 18,
+          color: '#FFFFFF',
+        });
+      }
+    }
   }, []);
 
-  const reset = () => { birdY.current = H / 2; vy.current = 0; pipes.current = []; scoreRef.current = 0; spawnT.current = 0; lastTs.current = 0; setScore(0); };
+  const reset = () => {
+    birdY.current = H / 2;
+    vy.current = 0;
+    pipes.current = [];
+    particles.current = [];
+    scoreRef.current = 0;
+    spawnT.current = 0;
+    lastTs.current = 0;
+    setScore(0);
+  };
   const start = () => { reset(); setPhaseBoth('playing'); };
   const over = () => {
     setPhaseBoth('over');
@@ -67,9 +93,22 @@ export default function FlappyGame({ goalScore, onComplete }: Props) {
         if (spawnT.current <= 0) { pipes.current.push({ x: W + 10, gapY: 50 + (scoreRef.current * 37) % (H - GAP - 90) }); spawnT.current = 110; }
 
         for (const p of pipes.current) {
-          p.x -= 2.0 * dt;
+          p.x -= 2.1 * dt;
           if (!p.passed && p.x + PIPE_W < BIRD_X) {
-            p.passed = true; scoreRef.current += 1; setScore(scoreRef.current);
+            p.passed = true;
+            scoreRef.current += 1;
+            setScore(scoreRef.current);
+            sfx.correct();
+            for (let i = 0; i < 8; i++) {
+              particles.current.push({
+                x: BIRD_X,
+                y: birdY.current,
+                vx: (Math.random() - 0.5) * 4,
+                vy: (Math.random() - 0.5) * 4,
+                life: 22,
+                color: i % 2 === 0 ? '#FBBF24' : '#34D399',
+              });
+            }
             if (goalScore && scoreRef.current >= goalScore) { over(); return; }
           }
           // collision
@@ -77,21 +116,95 @@ export default function FlappyGame({ goalScore, onComplete }: Props) {
               (birdY.current - BIRD_R < p.gapY || birdY.current + BIRD_R > p.gapY + GAP)) { over(); return; }
         }
         pipes.current = pipes.current.filter(p => p.x > -PIPE_W - 10);
-        if (birdY.current > H - 10 || birdY.current < 0) { over(); return; }
+        if (birdY.current > H - 22 || birdY.current < 0) { over(); return; }
+        cloudX.current = (cloudX.current - 0.5 * dt) % W;
       }
-      // draw
+
+      // Update particles
+      particles.current = particles.current
+        .map(pt => ({ ...pt, x: pt.x + pt.vx, y: pt.y + pt.vy, life: pt.life - 1 }))
+        .filter(pt => pt.life > 0);
+
+      // Draw Sky Gradient
       ctx.clearRect(0, 0, W, H);
-      ctx.fillStyle = '#EAF4FF'; ctx.fillRect(0, 0, W, H);
-      ctx.fillStyle = '#7C3AED';
-      for (const p of pipes.current) {
-        ctx.fillRect(p.x, 0, PIPE_W, p.gapY);
-        ctx.fillRect(p.x, p.gapY + GAP, PIPE_W, H - (p.gapY + GAP));
-        ctx.font = '22px serif';
-        ctx.fillText('🚬', p.x + 11, p.gapY - 26);
-        ctx.fillStyle = '#7C3AED';
+      const sky = ctx.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, '#38BDF8');
+      sky.addColorStop(0.75, '#BAE6FD');
+      sky.addColorStop(1, '#E0F2FE');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, W, H);
+
+      // Drifting Clouds
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      for (let i = 0; i < 3; i++) {
+        const cx = ((cloudX.current + i * 160 + W) % (W + 80)) - 40;
+        const cy = 40 + (i % 2) * 35;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+        ctx.arc(cx + 14, cy - 5, 20, 0, Math.PI * 2);
+        ctx.arc(cx + 30, cy, 15, 0, Math.PI * 2);
+        ctx.fill();
       }
-      ctx.font = '26px serif'; ctx.textBaseline = 'middle';
-      ctx.fillText('🕵️', BIRD_X - 16, birdY.current);
+
+      // 3D Shaded Pipes with Metallic Caps
+      for (const p of pipes.current) {
+        const pipeGrad = ctx.createLinearGradient(p.x, 0, p.x + PIPE_W, 0);
+        pipeGrad.addColorStop(0, '#6D28D9');
+        pipeGrad.addColorStop(0.4, '#8B5CF6');
+        pipeGrad.addColorStop(1, '#4C1D95');
+        ctx.fillStyle = pipeGrad;
+
+        // Top pipe + cap
+        if (p.gapY > 0) {
+          ctx.fillRect(p.x, 0, PIPE_W, p.gapY);
+          ctx.fillStyle = '#5B21B6';
+          ctx.fillRect(p.x - 3, p.gapY - 14, PIPE_W + 6, 14);
+        }
+        // Bottom pipe + cap
+        const botY = p.gapY + GAP;
+        ctx.fillStyle = pipeGrad;
+        ctx.fillRect(p.x, botY, PIPE_W, H - botY - 18);
+        ctx.fillStyle = '#5B21B6';
+        ctx.fillRect(p.x - 3, botY, PIPE_W + 6, 14);
+
+        // Warning icon on pipe
+        ctx.font = '18px serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('🚬', p.x + PIPE_W / 2, botY + 32);
+      }
+
+      // Rolling Green Ground Strip
+      ctx.fillStyle = '#22C55E';
+      ctx.fillRect(0, H - 18, W, 6);
+      ctx.fillStyle = '#15803D';
+      ctx.fillRect(0, H - 12, W, 12);
+
+      // Sparkle Particles
+      for (const pt of particles.current) {
+        ctx.globalAlpha = Math.max(0, pt.life / 22);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Tilting Detective Flyer
+      ctx.save();
+      ctx.translate(BIRD_X, birdY.current);
+      ctx.rotate(Math.max(-0.45, Math.min(0.6, vy.current * 0.08)));
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.beginPath();
+      ctx.arc(0, 0, BIRD_R + 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0F172A';
+      ctx.font = '24px serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('🕵️', 0, 1);
+      ctx.restore();
+      ctx.textAlign = 'left';
     };
     rafRef.current = requestAnimationFrame(loop);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
@@ -114,9 +227,12 @@ export default function FlappyGame({ goalScore, onComplete }: Props) {
         <p className="text-sm font-bold text-detective-700">🐦 บินหลบท่อบุหรี่ {goalScore ? `(เป้า ${goalScore})` : ''}</p>
         <p className="text-sm font-bold text-warning-600 tabular-nums">ผ่าน {score}</p>
       </div>
-      <div className="relative w-full max-w-[360px] mx-auto h-[400px] rounded-[24px] overflow-hidden shadow-clay bg-[#EAF4FF] cursor-pointer"
-           onPointerDown={() => { if (phase === 'playing') flap(); else start(); }}>
-        <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" style={{ objectFit: 'contain', touchAction: 'none' }} />
+      <div
+        className="relative w-full max-w-[440px] mx-auto rounded-[24px] overflow-hidden shadow-clay bg-[#BAE6FD] cursor-pointer"
+        style={{ aspectRatio: `${W} / ${H}` }}
+        onPointerDown={() => { if (phase === 'playing') flap(); else start(); }}
+      >
+        <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" style={{ touchAction: 'none' }} />
         {phase !== 'playing' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 backdrop-blur-[1px] text-center px-4">
             <p className="text-2xl mb-1">{phase === 'over' ? (goalScore && scoreRef.current >= goalScore ? '🏆 ผ่าน!' : '💥 ชน!') : '🐦'}</p>

@@ -117,12 +117,43 @@ export default function CatchGame({ goalScore, onComplete, seconds = 30 }: Props
         items.current = items.current.filter(it => it.y < H + 40);
       }
 
-      // draw
+      // draw: Sky gradient + clouds + meadow ground
       c.clearRect(0, 0, W, H);
-      c.fillStyle = '#EAF4FF'; c.fillRect(0, 0, W, H);
-      c.font = '30px serif'; c.textBaseline = 'top';
-      for (const it of items.current) c.fillText(it.emoji, it.x, it.y);
-      // basket
+      const sky = c.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, '#38BDF8');
+      sky.addColorStop(0.7, '#BAE6FD');
+      sky.addColorStop(1, '#DCFCE7');
+      c.fillStyle = sky;
+      c.fillRect(0, 0, W, H);
+
+      // Soft decorative clouds
+      c.fillStyle = 'rgba(255,255,255,0.65)';
+      c.beginPath(); c.arc(65, 55, 18, 0, Math.PI * 2); c.arc(82, 50, 22, 0, Math.PI * 2); c.arc(100, 55, 16, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(285, 85, 16, 0, Math.PI * 2); c.arc(302, 80, 20, 0, Math.PI * 2); c.arc(318, 85, 14, 0, Math.PI * 2); c.fill();
+
+      // Meadow strip
+      c.fillStyle = '#22C55E';
+      c.fillRect(0, H - 20, W, 6);
+      c.fillStyle = '#16A34A';
+      c.fillRect(0, H - 14, W, 14);
+
+      // Falling items with subtle halo
+      c.font = '28px serif'; c.textBaseline = 'top';
+      for (const it of items.current) {
+        c.fillStyle = !it.bad ? 'rgba(16,185,129,0.22)' : 'rgba(239,68,68,0.22)';
+        c.beginPath();
+        c.arc(it.x + 16, it.y + 16, 18, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#0F172A';
+        c.fillText(it.emoji, it.x, it.y);
+      }
+
+      // Basket with shadow
+      c.fillStyle = 'rgba(0,0,0,0.16)';
+      c.beginPath();
+      c.ellipse(basketX.current + BASKET_W / 2, H - 12, 24, 5, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#0F172A';
       c.font = '40px serif';
       c.fillText('🧺', basketX.current + BASKET_W / 2 - 20, BASKET_Y - 14);
     };
@@ -145,13 +176,16 @@ export default function CatchGame({ goalScore, onComplete, seconds = 30 }: Props
         </p>
       </div>
 
-      <div className="relative w-full max-w-[360px] mx-auto h-[400px] rounded-[24px] overflow-hidden shadow-clay bg-[#EAF4FF]">
+      <div
+        className="relative w-full max-w-[520px] mx-auto rounded-[24px] overflow-hidden shadow-clay bg-[#BAE6FD]"
+        style={{ aspectRatio: `${W} / ${H}` }}
+      >
         <canvas
           ref={canvasRef}
           width={W}
           height={H}
           className="w-full h-full block"
-          style={{ objectFit: 'contain', touchAction: 'none' }}
+          style={{ touchAction: 'none' }}
         />
         {phase !== 'playing' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/85 backdrop-blur-[1px] text-center px-4">

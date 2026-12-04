@@ -47,25 +47,36 @@ export default function SnakeGame({ goalScore, onComplete }: Props) {
 
   const draw = useCallback(() => {
     const ctx = canvasRef.current?.getContext('2d'); if (!ctx) return;
-    // จอ LCD เขียวสไตล์ Nokia
-    ctx.fillStyle = '#C7D89B'; ctx.fillRect(0, 0, W, H);
-    // เส้นกริดจางๆ
-    ctx.strokeStyle = 'rgba(43,58,16,0.07)'; ctx.lineWidth = 1;
+    // Modern dark slate arcade arena
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(0, 0, W, H);
+    // Subtle neon grid
+    ctx.strokeStyle = 'rgba(148,163,184,0.08)'; ctx.lineWidth = 1;
     for (let x = 0; x <= COLS; x++) { ctx.beginPath(); ctx.moveTo(x * CELL, 0); ctx.lineTo(x * CELL, H); ctx.stroke(); }
     for (let y = 0; y <= ROWS; y++) { ctx.beginPath(); ctx.moveTo(0, y * CELL); ctx.lineTo(W, y * CELL); ctx.stroke(); }
+    // Glowing halos for food & bad item
+    ctx.fillStyle = 'rgba(56,189,248,0.22)';
+    ctx.beginPath(); ctx.arc(food.current.x * CELL + CELL / 2, food.current.y * CELL + CELL / 2, CELL * 0.48, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(239,68,68,0.22)';
+    ctx.beginPath(); ctx.arc(bad.current.x * CELL + CELL / 2, bad.current.y * CELL + CELL / 2, CELL * 0.48, 0, Math.PI * 2); ctx.fill();
     // อาหาร 💧 / อันตราย 🚬
+    ctx.fillStyle = '#0F172A';
     ctx.font = '15px serif'; ctx.textBaseline = 'top';
     ctx.fillText('💧', food.current.x * CELL + 2, food.current.y * CELL + 2);
     ctx.fillText('🚬', bad.current.x * CELL + 2, bad.current.y * CELL + 2);
-    // งู — บล็อกพิกเซลเข้ม หัวเข้มกว่าลำตัว
+    // งู — บล็อกโค้งมนสีเขียวมรกตสดใส
     snake.current.forEach((s, i) => {
-      ctx.fillStyle = i === 0 ? '#1B2608' : '#3A4A1A';
-      ctx.fillRect(s.x * CELL + 1, s.y * CELL + 1, CELL - 2, CELL - 2);
+      ctx.fillStyle = i === 0 ? '#34D399' : '#10B981';
+      ctx.beginPath();
+      ctx.roundRect(s.x * CELL + 1.5, s.y * CELL + 1.5, CELL - 3, CELL - 3, i === 0 ? 6 : 4);
+      ctx.fill();
     });
     // ตาบนหัวงู
     const head = snake.current[0];
-    ctx.fillStyle = '#C7D89B';
-    ctx.fillRect(head.x * CELL + CELL - 7, head.y * CELL + 5, 3, 3);
+    ctx.fillStyle = '#0F172A';
+    ctx.beginPath();
+    ctx.arc(head.x * CELL + CELL - 6, head.y * CELL + 6, 2, 0, Math.PI * 2);
+    ctx.fill();
   }, []);
 
   const over = () => {
@@ -134,8 +145,11 @@ export default function SnakeGame({ goalScore, onComplete }: Props) {
         <p className="text-sm font-bold text-detective-700">🐍 งูกินของดี {goalScore ? `(เป้า ${goalScore})` : ''}</p>
         <p className="text-sm font-bold text-warning-600 tabular-nums">กิน 💧 {score}</p>
       </div>
-      <div className="relative w-full max-w-[360px] mx-auto h-[400px] rounded-[24px] overflow-hidden shadow-clay bg-[#C7D89B]">
-        <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" style={{ objectFit: 'contain', touchAction: 'none' }} />
+      <div
+        className="relative w-full max-w-[360px] mx-auto rounded-[24px] overflow-hidden shadow-clay bg-[#0F172A]"
+        style={{ aspectRatio: `${W} / ${H}` }}
+      >
+        <canvas ref={canvasRef} width={W} height={H} className="w-full h-full block" style={{ touchAction: 'none' }} />
         {phase !== 'playing' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 backdrop-blur-[1px] text-center px-4">
             <p className="text-2xl mb-1">{phase === 'over' ? (goalScore && scoreRef.current >= goalScore ? '🏆 ผ่าน!' : '💥 จบเกม!') : '🐍'}</p>
